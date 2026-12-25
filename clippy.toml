@@ -1,0 +1,23 @@
+# Правила воспроизводимости, см. docs/SIMULATION_RULES.md, раздел 3.
+disallowed-types = [
+  { path = "std::collections::HashMap", reason = "порядок обхода случаен, используйте BTreeMap или Table" },
+  { path = "std::collections::HashSet", reason = "порядок обхода случаен, используйте BTreeSet" },
+]
+disallowed-methods = [
+  { path = "std::time::SystemTime::now", reason = "ядро не читает часы" },
+  { path = "std::time::Instant::now", reason = "ядро не читает часы" },
+  { path = "f64::exp", reason = "точность зависит от платформы, используйте libm" },
+  { path = "f64::exp2", reason = "точность зависит от платформы, используйте libm" },
+  { path = "f64::ln", reason = "точность зависит от платформы, используйте libm" },
+  { path = "f64::log", reason = "точность зависит от платформы, используйте libm" },
+  { path = "f64::log2", reason = "точность зависит от платформы, используйте libm" },
+  { path = "f64::log10", reason = "точность зависит от платформы, используйте libm" },
+  { path = "f64::powf", reason = "точность зависит от платформы, используйте libm" },
+  { path = "f64::powi", reason = "точность зависит от платформы, используйте libm" },
+  { path = "f64::sin", reason = "точность зависит от платформы, используйте libm" },
+  { path = "f64::cos", reason = "точность зависит от платформы, используйте libm" },
+  { path = "f64::tan", reason = "точность зависит от платформы, используйте libm" },
+  { path = "f64::tanh", reason = "точность зависит от платформы, используйте libm" },
+  { path = "f64::atan2", reason = "точность зависит от платформы, используйте libm" },
+  { path = "f64::hypot", reason = "точность зависит от платформы, используйте libm" },
+]
