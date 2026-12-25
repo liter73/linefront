@@ -201,7 +201,8 @@ impl Simulation {
             .collect()
     }
 
-    /// Ставит действие в очередь. Дата вступления обязана быть позже текущей.
+    /// Ставит действие в очередь. Дата вступления обязана быть позже текущей, а поток в этот день
+    /// обязан идти по расписанию сценария: иначе действие ничего бы не изменило.
     pub fn queue_input(&mut self, action: InputAction) -> Result<InputId, SimError> {
         let InputAction::ChangeFlow {
             flow,
@@ -218,13 +219,24 @@ impl Simulation {
         if amount < 0 {
             return reject("норма не может быть отрицательной".to_owned());
         }
-        let count = match flow.book {
-            BookKind::Goods => self.goods.flows.len(),
-            BookKind::Money => self.money.flows.len(),
-            BookKind::People => self.people.flows.len(),
+        let schedule = match flow.book {
+            BookKind::Goods => self.goods.schedule(flow.flow),
+            BookKind::Money => self.money.schedule(flow.flow),
+            BookKind::People => self.people.schedule(flow.flow),
         };
-        if flow.flow.index() >= count {
+        let Some((starts, stops)) = schedule else {
             return reject("такого потока нет".to_owned());
+        };
+        if let Some(day) = starts.filter(|day| *day > effective) {
+            return reject(format!(
+                "по сценарию поток начинается {day}, на {effective} менять нечего"
+            ));
+        }
+        if let Some(day) = stops.filter(|day| *day <= effective) {
+            return reject(format!(
+                "по сценарию поток идёт по {}, на {effective} менять нечего",
+                day.add_days(-1)
+            ));
         }
         let id = InputId::from_index(self.inputs.len());
         self.inputs.push(PlayerInput {

@@ -184,6 +184,21 @@ fn deficit_is_explained_down_to_stopped_import() {
         "сценарий",
     ];
     assert_eq!(first_branch(&found.causes), expected);
+    let text = lf_cli::render::explanation(&session.scenario, &[], &found);
+    assert!(text.contains("└ так задано сценарием"), "{text}");
+}
+
+/// Событий не было, значит, программа не знает виновника и не должна его придумывать.
+#[test]
+fn deficit_without_events_is_called_an_imbalance() {
+    let (_folder, path) = temp();
+    let flows = "import,Ввоз,world,a,x,5,day,,,,,\neat,Расход,a,,x,8,day,,,,,\n";
+    let mut session = Session::create(&path, &small(flows), 1, false).unwrap();
+    session.advance(20, |_| {}).unwrap();
+    let found = explained(&session, 1, "2000-01-01", "2000-01-20");
+    let text = lf_cli::render::explanation(&session.scenario, &[], &found);
+    assert!(text.contains("расход больше поступления"), "{text}");
+    assert!(!text.contains("так задано сценарием"), "{text}");
 }
 
 #[test]

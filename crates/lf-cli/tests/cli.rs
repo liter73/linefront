@@ -61,7 +61,7 @@ fn whole_story_from_new_to_verify() {
             "--flow",
             "goods:fuel-to-a",
             "--amount",
-            "12.5",
+            "12,5",
             "--on",
             "2000-03-10",
         ],
@@ -118,9 +118,13 @@ fn mistakes_get_useful_answers() {
     let at = folder.path();
     ok(at, &["new", "--scenario", &scenario, "--out", FILE]);
     std::fs::write(at.join("заметки.txt"), "просто текст ".repeat(100)).unwrap();
-    let cases: [(&[&str], &str); 9] = [
+    let cases: [(&[&str], &str); 10] = [
         (&["inspect", "нет.linefront"], "не найден"),
         (&["inspect", "заметки.txt"], "не является сохранением"),
+        (
+            &["explain", FILE, "--subject", "goods:city.b/fuel"],
+            "ещё не посчитан",
+        ),
         (
             &["explain", FILE, "--subject", "goods:city.d/fuel"],
             "возможно, «city.a»",

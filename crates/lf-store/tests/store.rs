@@ -324,6 +324,78 @@ fn damaged_snapshot_is_noticed() {
     assert!(matches!(file.check(), Err(StoreError::Corrupt(_))));
 }
 
+/// Искажённая история не должна превращаться в неверные числа.
+#[test]
+fn damaged_history_is_noticed() {
+    let (_folder, path) = temp();
+    let mut file = create(&path, false).unwrap();
+    advance(&mut file, 60);
+    drop(file);
+    let db = rusqlite::Connection::open(&path).unwrap();
+    // Блок из середины: открытие файла его не читает.
+    let whole = "grp = 1 AND start = 10950";
+    let data: Vec<u8> = db
+        .query_row(
+            &format!("SELECT data FROM series_block WHERE {whole}"),
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let write = |bytes: &[u8]| {
+        let sql = format!("UPDATE series_block SET data = ?1 WHERE {whole}");
+        assert_eq!(db.execute(&sql, [bytes]).unwrap(), 1);
+    };
+    for place in (0..data.len()).step_by(data.len().div_ceil(40)) {
+        let mut spoiled = data.clone();
+        spoiled[place] ^= 4;
+        write(&spoiled);
+        let file = SaveFile::open(&path).unwrap();
+        assert!(
+            matches!(file.check(), Err(StoreError::Corrupt(_))),
+            "байт {place} из {}",
+            data.len()
+        );
+        let values = file.series(key(270), start(), file.date());
+        assert!(matches!(values, Err(StoreError::Corrupt(_))));
+    }
+    write(&data);
+    SaveFile::open(&path).unwrap().check().unwrap();
+
+    for sql in [
+        "INSERT INTO event VALUES (0, 10950, x'00', x'FF')",
+        "DELETE FROM event; INSERT INTO episode VALUES (0, 10950, NULL, x'00', x'FF')",
+    ] {
+        db.execute_batch(sql).unwrap();
+        let verdict = SaveFile::open(&path).unwrap().check();
+        assert!(matches!(verdict, Err(StoreError::Corrupt(_))), "{sql}");
+    }
+}
+
+#[test]
+fn full_block_is_written_once() {
+    let (_folder, path) = temp();
+    drop(create(&path, false).unwrap());
+    edit(
+        &path,
+        "CREATE TABLE log (start INTEGER);
+         CREATE TRIGGER t AFTER INSERT ON series_block
+         BEGIN INSERT INTO log VALUES (new.start); END",
+    );
+    // Мир начинается за четыре дня до конца блока 10920.
+    let mut file = SaveFile::open(&path).unwrap();
+    advance(&mut file, 4);
+    advance(&mut file, 1);
+    drop(file);
+    let count: i64 = rusqlite::Connection::open(&path)
+        .unwrap()
+        .query_row("SELECT count(*) FROM log WHERE start = 10920", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    // Две группы рядов, каждая записана один раз.
+    assert_eq!(count, 2);
+}
+
 #[test]
 fn truncated_file_is_noticed() {
     let (_folder, path) = temp();

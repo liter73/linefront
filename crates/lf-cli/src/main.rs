@@ -7,9 +7,10 @@ use lf_core::date::SimDate;
 use lf_core::history::{Hash, combined_hash};
 use lf_core::id::Id;
 use lf_core::journal::{EpisodeKind, FlowRef, HoldingRef};
-use lf_core::num::{Amount, format_scaled};
+use lf_core::num::{Amount, Money, People, Qty, format_scaled};
 use lf_sim::InputAction;
 use lf_sim::scenario::{BookSetup, Confidence, Scenario, closest};
+use std::io::IsTerminal;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -188,7 +189,15 @@ fn execute(command: Command) -> Result<(), SessionError> {
         Command::Run { file, days } => {
             let mut session = Session::open(&file)?;
             let from = session.sim.date();
-            session.advance(days, |_| {})?;
+            let watched = std::io::stderr().is_terminal();
+            session.advance(days, |date| {
+                if watched {
+                    eprint!("\rПосчитано по {date} ");
+                }
+            })?;
+            if watched {
+                eprintln!();
+            }
             println!("Посчитано дней: {days}, {from} → {}", session.sim.date());
             let deficits = session
                 .sim
@@ -331,10 +340,12 @@ fn parse_flow(scenario: &Scenario, text: &str) -> Result<FlowRef, SessionError> 
 }
 
 fn parse_amount(book: BookKind, text: &str) -> Result<i64, SessionError> {
+    // Программа печатает дробь через запятую, поэтому такую запись надо и принимать.
+    let text = &text.replace(',', ".");
     let raw = match book {
-        BookKind::Goods => lf_core::num::Qty::parse(text).map(Amount::raw),
-        BookKind::Money => lf_core::num::Money::parse(text).map(Amount::raw),
-        BookKind::People => lf_core::num::People::parse(text).map(Amount::raw),
+        BookKind::Goods => Qty::parse(text).map(Amount::raw),
+        BookKind::Money => Money::parse(text).map(Amount::raw),
+        BookKind::People => People::parse(text).map(Amount::raw),
     };
     raw.map_err(|error| SessionError::Usage(format!("норма: {error}")))
 }

@@ -14,6 +14,7 @@ target/release/linefront new --scenario data/scenarios/core-ledger --seed 42 --o
 target/release/linefront run demo.linefront --days 365
 target/release/linefront inspect demo.linefront
 target/release/linefront explain demo.linefront --subject goods:city.b/fuel --from 2000-03-01 --to 2000-04-15
+target/release/linefront input demo.linefront --flow goods:fuel-to-a --amount 12,5 --on 2001-02-01
 target/release/linefront verify demo.linefront --replay
 ```
 

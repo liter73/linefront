@@ -237,7 +237,10 @@ impl SaveFile {
         let day = record.date.days();
         if self.count > 0 {
             if let Some(full) = self.block.take_if(|b| b.start != block_start(day)) {
-                self.pending.blocks.push(full);
+                // Блок, который уже лежит в файле целиком, второй раз не пишем.
+                if full.first + full.days - 1 > self.date.days() {
+                    self.pending.blocks.push(full);
+                }
             }
             let count = self.count;
             self.block
@@ -407,7 +410,7 @@ impl SaveFile {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
-    /// Проверяет базу и каждый снимок. Возвращает число проверенных снимков.
+    /// Проверяет базу, каждый снимок и всю историю. Возвращает число проверенных снимков.
     pub fn check(&self) -> Result<usize, StoreError> {
         let verdict: String = self
             .db
@@ -437,7 +440,24 @@ impl SaveFile {
                 }
             }
         }
+        let mut query = self.db.prepare("SELECT days, data FROM series_block")?;
+        let mut blocks = query.query([])?;
+        while let Some(row) = blocks.next()? {
+            read_series(&row.get::<_, Vec<u8>>(1)?, row.get(0)?, 0)?;
+        }
+        self.scan::<Event>("SELECT data FROM event")?;
+        self.scan::<Episode>("SELECT data FROM episode")?;
         Ok(days.len())
+    }
+
+    /// Читает каждую запись и ничего не хранит в памяти.
+    fn scan<T: DeserializeOwned>(&self, sql: &str) -> Result<(), StoreError> {
+        let mut query = self.db.prepare(sql)?;
+        let mut rows = query.query([])?;
+        while let Some(row) = rows.next()? {
+            decode::<T>(&row.get::<_, Vec<u8>>(0)?)?;
+        }
+        Ok(())
     }
 }
 

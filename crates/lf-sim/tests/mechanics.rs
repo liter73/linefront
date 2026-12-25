@@ -276,6 +276,38 @@ fn player_input_takes_effect_on_its_date_and_is_a_cause() {
     );
 }
 
+/// Иначе действие молча ничего не меняет, а виновником нехватки ошибочно назван сценарий.
+#[test]
+fn player_input_needs_a_flow_that_runs_on_that_day() {
+    let mut scenario = goods("2000-01-01", &[]);
+    let import = add(
+        &mut scenario,
+        FlowDef {
+            starts: Some(day("2000-01-05")),
+            stops: Some(day("2000-01-10")),
+            ..flow(0, Some(1), 10)
+        },
+    );
+    let mut sim = Simulation::new(&scenario, 1).unwrap();
+    let change = |date| InputAction::ChangeFlow {
+        flow: goods_flow(import),
+        amount: 4,
+        effective: day(date),
+    };
+    for (date, hint) in [
+        ("2000-01-04", "начинается 2000-01-05"),
+        ("2000-01-10", "идёт по 2000-01-09"),
+    ] {
+        let error = sim.queue_input(change(date)).unwrap_err().to_string();
+        assert!(error.contains(hint), "{error}");
+    }
+    // В первый и в последний день поток уже и ещё идёт, поэтому действие срабатывает.
+    sim.queue_input(change("2000-01-05")).unwrap();
+    run(&mut sim, 4);
+    assert_eq!(stock(&sim, 1), 4);
+    sim.queue_input(change("2000-01-09")).unwrap();
+}
+
 #[test]
 fn jitter_stays_in_range_and_depends_on_seed() {
     let mut scenario = goods("2000-01-01", &[]);

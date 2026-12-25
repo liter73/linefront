@@ -70,10 +70,13 @@ impl OpenBlock {
         self.days += 1;
     }
 
+    /// Сжатые группы. Контрольная сумма внутри каждой не даёт принять искажённые числа за верные.
     pub fn packed(&self) -> Result<Vec<Vec<u8>>, StoreError> {
+        let mut compressor = zstd::bulk::Compressor::new(LEVEL)?;
+        compressor.include_checksum(true)?;
         self.groups
             .iter()
-            .map(|bytes| Ok(zstd::bulk::compress(bytes, LEVEL)?))
+            .map(|bytes| Ok(compressor.compress(bytes)?))
             .collect()
     }
 }

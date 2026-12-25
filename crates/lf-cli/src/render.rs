@@ -115,7 +115,7 @@ pub fn explanation(scenario: &Scenario, inputs: &[PlayerInput], found: &Explanat
     } else {
         let _ = writeln!(out, "\nПочему:");
         for cause in &found.causes {
-            write_cause(&mut out, scenario, inputs, cause, 0);
+            write_cause(&mut out, scenario, inputs, cause, None, 0);
         }
     }
     out
@@ -126,6 +126,7 @@ fn write_cause(
     scenario: &Scenario,
     inputs: &[PlayerInput],
     cause: &CauseNode,
+    effect: Option<&Node>,
     depth: usize,
 ) {
     let text = match &cause.node {
@@ -135,6 +136,11 @@ fn write_cause(
             || "действие игрока".to_owned(),
             |input| input_text(scenario, input),
         ),
+        // У нехватки без событий виновник неизвестен: например, расход мог вырасти вместе с
+        // числом жителей. Известно только то, что поступления не хватило.
+        Node::Initial if matches!(effect, Some(Node::Episode(_))) => {
+            "расход больше поступления, отдельного события не было".to_owned()
+        }
         Node::Initial => "так задано сценарием".to_owned(),
         Node::Repeated => "причина уже показана выше".to_owned(),
         Node::Deeper => "цепочка продолжается, показаны ближайшие причины".to_owned(),
@@ -145,7 +151,7 @@ fn write_cause(
     let branch = if depth == 0 { "•" } else { "└" };
     let _ = writeln!(out, "  {}{branch} {share}{text}", "  ".repeat(depth));
     for next in &cause.causes {
-        write_cause(out, scenario, inputs, next, depth + 1);
+        write_cause(out, scenario, inputs, next, Some(&cause.node), depth + 1);
     }
 }
 

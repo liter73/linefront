@@ -16,6 +16,8 @@ const MAX_DEPTH: usize = 40;
 
 #[derive(Debug, thiserror::Error)]
 pub enum ExplainError {
+    #[error("мир ещё не посчитан ни на один день, объяснять пока нечего")]
+    NotStarted,
     #[error("за период с {from} по {to} данных нет, в файле дни с {first} по {last}")]
     NoData {
         from: SimDate,
@@ -83,6 +85,9 @@ pub fn explain(
 ) -> Result<Explanation, ExplainError> {
     let first = file.start()?.next();
     let last = file.date();
+    if last < first {
+        return Err(ExplainError::NotStarted);
+    }
     let (asked_from, asked_to) = (from, to);
     let (from, to) = (from.max(first), to.min(last));
     if from > to {

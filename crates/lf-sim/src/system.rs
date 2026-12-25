@@ -245,7 +245,12 @@ impl<A: Asset> System<A> {
         }
     }
 
-    /// Решение игрока меняет норму потока.
+    /// Первый день потока и первый день без него. Нет, если потока с таким номером нет.
+    pub fn schedule(&self, id: FlowId) -> Option<(Option<SimDate>, Option<SimDate>)> {
+        (id.index() < self.defs.len()).then(|| (self.defs[id].starts, self.defs[id].stops))
+    }
+
+    /// Решение игрока меняет норму потока, который сейчас идёт.
     pub fn change_amount(
         &mut self,
         id: FlowId,
@@ -255,7 +260,7 @@ impl<A: Asset> System<A> {
     ) {
         let state = &mut self.flows[id.index()];
         let before = std::mem::replace(&mut state.amount, amount);
-        if before == amount || !state.running {
+        if before == amount {
             return;
         }
         let average = |value| {
