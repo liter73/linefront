@@ -1,18 +1,19 @@
-//! Чтение сценария из текстов файлов. Обращения к диску здесь нет.
+//! Чтение сценария из содержимого файлов. Обращения к диску здесь нет.
 //!
-//! `scenario.toml` описывает мир и происхождение таблиц, а таблицы лежат в CSV с именами
+//! `scenario.toml` описывает мир и происхождение остальных файлов. Книги лежат в таблицах
 //! `goods_accounts.csv`, `goods_opening.csv`, `goods_flows.csv` и так же для money и people.
+//! Файлы карты перечислены в `lf_world`.
 
-use super::{AssetInfo, BookSetup, Confidence, Provenance, Scenario, ScenarioError};
+use super::{AssetInfo, BookSetup, Scenario, ScenarioError};
 use crate::flow::{FlowDef, Per};
 use lf_core::book::{Account, AccountKind, Asset, PostingKind};
 use lf_core::date::SimDate;
 use lf_core::id::{PeopleAccountId, Table};
-use lf_core::num::{Amount, NumError};
+use lf_core::num::Amount;
+use lf_world::table::{Files, Loader, MAIN, TableEntry, TableError, file_error, keys, text};
+use lf_world::{StateEntry, TheatreEntry, World};
 use serde::Deserialize;
 use std::collections::BTreeMap;
-
-const MAIN: &str = "scenario.toml";
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -26,6 +27,10 @@ struct MainFile {
     currency: Vec<AssetEntry>,
     #[serde(default)]
     person_class: Vec<AssetEntry>,
+    /// Размер карты. Без него в мире нет географии.
+    theatre: Option<TheatreEntry>,
+    #[serde(default)]
+    state: Vec<StateEntry>,
     #[serde(default)]
     table: Vec<TableEntry>,
 }
@@ -36,184 +41,6 @@ struct AssetEntry {
     key: String,
     name: String,
     unit: String,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct TableEntry {
-    file: String,
-    source: String,
-    as_of: String,
-    license: String,
-    confidence: Confidence,
-}
-
-struct Sheet {
-    file: String,
-    columns: BTreeMap<String, usize>,
-    rows: Vec<(u64, csv::StringRecord)>,
-}
-
-struct Row<'a> {
-    sheet: &'a Sheet,
-    line: u64,
-    record: &'a csv::StringRecord,
-}
-
-fn file_error(file: &str, message: impl Into<String>) -> ScenarioError {
-    ScenarioError::File {
-        file: file.to_owned(),
-        message: message.into(),
-    }
-}
-
-impl Sheet {
-    fn read(file: &str, text: &str, expected: &[&str]) -> Result<Self, ScenarioError> {
-        let text = text.strip_prefix('\u{feff}').unwrap_or(text);
-        let mut reader = csv::ReaderBuilder::new()
-            .trim(csv::Trim::All)
-            .from_reader(text.as_bytes());
-        let header = reader
-            .headers()
-            .map_err(|e| file_error(file, e.to_string()))?
-            .clone();
-        if header.len() == 1 && header[0].contains(';') {
-            return Err(file_error(
-                file,
-                "столбцы разделены точкой с запятой, а нужна запятая. В Excel выберите \
-                 «CSV UTF-8 (разделители — запятые)» или замените «;» на «,»",
-            ));
-        }
-        let mut columns = BTreeMap::new();
-        for (index, name) in header.iter().enumerate() {
-            if !expected.contains(&name) {
-                let known = expected.join(", ");
-                return Err(file_error(
-                    file,
-                    format!("неизвестный столбец «{name}», допустимы: {known}"),
-                ));
-            }
-            if columns.insert(name.to_owned(), index).is_some() {
-                return Err(file_error(file, format!("столбец «{name}» указан дважды")));
-            }
-        }
-        if let Some(missing) = expected.iter().find(|name| !columns.contains_key(**name)) {
-            return Err(file_error(file, format!("нет столбца «{missing}»")));
-        }
-        let mut rows = Vec::new();
-        for record in reader.records() {
-            let record = record.map_err(|error| {
-                let line = error.position().map_or(0, csv::Position::line);
-                let message = match error.kind() {
-                    csv::ErrorKind::UnequalLengths {
-                        expected_len, len, ..
-                    } => format!("в строке {len} значений, а столбцов {expected_len}"),
-                    _ => error.to_string(),
-                };
-                ScenarioError::Row {
-                    file: file.to_owned(),
-                    line,
-                    message,
-                }
-            })?;
-            let line = record.position().map_or(0, csv::Position::line);
-            rows.push((line, record));
-        }
-        Ok(Self {
-            file: file.to_owned(),
-            columns,
-            rows,
-        })
-    }
-
-    fn rows(&self) -> impl Iterator<Item = Row<'_>> {
-        self.rows.iter().map(|(line, record)| Row {
-            sheet: self,
-            line: *line,
-            record,
-        })
-    }
-}
-
-impl Row<'_> {
-    fn error(&self, message: impl Into<String>) -> ScenarioError {
-        ScenarioError::Row {
-            file: self.sheet.file.clone(),
-            line: self.line,
-            message: message.into(),
-        }
-    }
-
-    /// Пустая ячейка означает «не задано».
-    fn optional(&self, column: &str) -> Option<&str> {
-        let text = &self.record[self.sheet.columns[column]];
-        (!text.is_empty()).then_some(text)
-    }
-
-    fn required(&self, column: &str) -> Result<&str, ScenarioError> {
-        self.optional(column)
-            .ok_or_else(|| self.error(format!("столбец «{column}» не заполнен")))
-    }
-
-    fn amount<T: Amount>(&self, column: &str) -> Result<T, ScenarioError> {
-        T::parse(self.required(column)?).map_err(|e| self.number(column, &e))
-    }
-
-    fn number(&self, column: &str, error: &NumError) -> ScenarioError {
-        self.error(format!("столбец «{column}»: {error}"))
-    }
-
-    fn date(&self, column: &str) -> Result<Option<SimDate>, ScenarioError> {
-        self.optional(column)
-            .map(|text| SimDate::parse(text).map_err(|e| self.error(e.to_string())))
-            .transpose()
-    }
-
-    fn lookup<I: Copy>(
-        &self,
-        what: &str,
-        key: &str,
-        known: &BTreeMap<String, I>,
-    ) -> Result<I, ScenarioError> {
-        known.get(key).copied().ok_or_else(|| {
-            let hint = closest(key, known.keys().map(String::as_str))
-                .map_or_else(String::new, |near| format!(", возможно, «{near}»"));
-            self.error(format!("неизвестный {what} «{key}»{hint}"))
-        })
-    }
-}
-
-/// Самый похожий ключ, если он отличается не больше чем на треть.
-pub fn closest<'a>(key: &str, known: impl Iterator<Item = &'a str>) -> Option<&'a str> {
-    let limit = key.chars().count().div_ceil(3);
-    known
-        .map(|candidate| (distance(key, candidate), candidate))
-        .min()
-        .filter(|(distance, _)| *distance <= limit)
-        .map(|(_, candidate)| candidate)
-}
-
-/// Расстояние Левенштейна.
-fn distance(a: &str, b: &str) -> usize {
-    let b: Vec<char> = b.chars().collect();
-    let mut row: Vec<usize> = (0..=b.len()).collect();
-    for (i, x) in a.chars().enumerate() {
-        let mut corner = row[0];
-        row[0] = i + 1;
-        for (j, y) in b.iter().enumerate() {
-            let cost = corner + usize::from(x != *y);
-            corner = row[j + 1];
-            row[j + 1] = cost.min(corner + 1).min(row[j] + 1);
-        }
-    }
-    row[b.len()]
-}
-
-fn keys<I: lf_core::id::Id, T>(table: &Table<I, T>, key: fn(&T) -> &String) -> BTreeMap<String, I> {
-    table
-        .iter()
-        .map(|(id, row)| (key(row).clone(), id))
-        .collect()
 }
 
 fn assets<A: Asset>(entries: Vec<AssetEntry>) -> Table<A, AssetInfo> {
@@ -227,53 +54,17 @@ fn assets<A: Asset>(entries: Vec<AssetEntry>) -> Table<A, AssetInfo> {
         .collect()
 }
 
-struct Loader<'a> {
-    files: &'a BTreeMap<String, String>,
-    provenance: Vec<Provenance>,
-    declared: BTreeMap<String, TableEntry>,
-}
+/// Заполняет книги из таблиц.
+struct Books<'a, 'f>(&'a mut Loader<'f>);
 
-impl Loader<'_> {
-    /// Читает таблицу. Отсутствующий файл означает пустую таблицу.
-    fn sheet(&mut self, file: &str, columns: &[&str]) -> Result<Option<Sheet>, ScenarioError> {
-        let Some(text) = self.files.get(file) else {
-            return Ok(None);
-        };
-        let Some(entry) = self.declared.remove(file) else {
-            return Err(file_error(
-                file,
-                format!("не указано происхождение данных, добавьте [[table]] в {MAIN}"),
-            ));
-        };
-        for (field, value) in [
-            ("source", &entry.source),
-            ("as_of", &entry.as_of),
-            ("license", &entry.license),
-        ] {
-            if value.trim().is_empty() {
-                return Err(file_error(MAIN, format!("{file}: поле «{field}» пусто")));
-            }
-        }
-        let sheet = Sheet::read(file, text, columns)?;
-        self.provenance.push(Provenance {
-            table: entry.file,
-            source: entry.source,
-            as_of: entry.as_of,
-            license: entry.license,
-            confidence: entry.confidence,
-            rows: u32::try_from(sheet.rows.len())
-                .map_err(|_| file_error(file, "слишком много строк"))?,
-        });
-        Ok(Some(sheet))
-    }
-
+impl Books<'_, '_> {
     fn accounts<A: Asset>(
         &mut self,
         book: &str,
         setup: &mut BookSetup<A>,
-    ) -> Result<(), ScenarioError> {
+    ) -> Result<(), TableError> {
         let columns = ["key", "name", "kind"];
-        let Some(sheet) = self.sheet(&format!("{book}_accounts.csv"), &columns)? else {
+        let Some(sheet) = self.0.sheet(&format!("{book}_accounts.csv"), &columns)? else {
             return Ok(());
         };
         let mut seen = BTreeMap::new();
@@ -303,9 +94,9 @@ impl Loader<'_> {
         &mut self,
         book: &str,
         setup: &mut BookSetup<A>,
-    ) -> Result<(), ScenarioError> {
+    ) -> Result<(), TableError> {
         let columns = ["account", "asset", "amount"];
-        let Some(sheet) = self.sheet(&format!("{book}_opening.csv"), &columns)? else {
+        let Some(sheet) = self.0.sheet(&format!("{book}_opening.csv"), &columns)? else {
             return Ok(());
         };
         let accounts = keys(&setup.accounts, |a| &a.key);
@@ -331,12 +122,12 @@ impl Loader<'_> {
         book: &str,
         setup: &mut BookSetup<A>,
         people: &BTreeMap<String, PeopleAccountId>,
-    ) -> Result<(), ScenarioError> {
+    ) -> Result<(), TableError> {
         let columns = [
             "key", "name", "from", "to", "asset", "amount", "per", "people", "starts", "stops",
             "priority", "jitter",
         ];
-        let Some(sheet) = self.sheet(&format!("{book}_flows.csv"), &columns)? else {
+        let Some(sheet) = self.0.sheet(&format!("{book}_flows.csv"), &columns)? else {
             return Ok(());
         };
         let accounts = keys(&setup.accounts, |a| &a.key);
@@ -412,74 +203,54 @@ impl Loader<'_> {
 }
 
 impl Scenario {
-    /// Собирает сценарий из текстов файлов: имя файла → содержимое.
-    pub fn from_files(files: &BTreeMap<String, String>) -> Result<Self, ScenarioError> {
-        let text = files
-            .get(MAIN)
-            .ok_or_else(|| file_error(MAIN, "файл не найден"))?;
-        let text = text.strip_prefix('\u{feff}').unwrap_or(text);
-        let main: MainFile =
-            toml::from_str(text).map_err(|e| file_error(MAIN, e.to_string().trim().to_owned()))?;
+    /// Собирает сценарий из содержимого файлов.
+    pub fn from_files(files: &Files) -> Result<Self, ScenarioError> {
+        let main: MainFile = toml::from_str(text(files, MAIN)?)
+            .map_err(|e| file_error(MAIN, e.to_string().trim().to_owned()))?;
         let start =
             SimDate::parse(&main.start).map_err(|e| file_error(MAIN, format!("start: {e}")))?;
-
-        let mut declared = BTreeMap::new();
-        for entry in main.table {
-            let file = entry.file.clone();
-            if declared.insert(file.clone(), entry).is_some() {
-                return Err(file_error(MAIN, format!("таблица «{file}» описана дважды")));
-            }
-        }
-        let mut loader = Loader {
-            files,
-            provenance: Vec::new(),
-            declared,
+        let mut loader = Loader::new(files, main.table)?;
+        let mut goods = BookSetup {
+            assets: assets(main.good),
+            ..BookSetup::default()
         };
-        let mut scenario = Self {
+        let mut money = BookSetup {
+            assets: assets(main.currency),
+            ..BookSetup::default()
+        };
+        let mut people = BookSetup {
+            assets: assets(main.person_class),
+            ..BookSetup::default()
+        };
+        let mut books = Books(&mut loader);
+        books.accounts("goods", &mut goods)?;
+        books.accounts("money", &mut money)?;
+        books.accounts("people", &mut people)?;
+        books.opening("goods", &mut goods)?;
+        books.opening("money", &mut money)?;
+        books.opening("people", &mut people)?;
+        let crowds = keys(&people.accounts, |a| &a.key);
+        books.flows("goods", &mut goods, &crowds)?;
+        books.flows("money", &mut money, &crowds)?;
+        books.flows("people", &mut people, &crowds)?;
+        let world = match main.theatre {
+            Some(theatre) => Some(World::read(&theatre, main.state, &mut loader)?),
+            None if main.state.is_empty() => None,
+            None => {
+                let message = "страны описаны, а раздела [theatre] с размером карты нет";
+                return Err(file_error(MAIN, message).into());
+            }
+        };
+        let scenario = Self {
             key: main.key,
             name: main.name,
             start,
-            provenance: Vec::new(),
-            goods: BookSetup {
-                assets: assets(main.good),
-                ..BookSetup::default()
-            },
-            money: BookSetup {
-                assets: assets(main.currency),
-                ..BookSetup::default()
-            },
-            people: BookSetup {
-                assets: assets(main.person_class),
-                ..BookSetup::default()
-            },
+            provenance: loader.finish()?,
+            goods,
+            money,
+            people,
+            world,
         };
-        loader.accounts("goods", &mut scenario.goods)?;
-        loader.accounts("money", &mut scenario.money)?;
-        loader.accounts("people", &mut scenario.people)?;
-        loader.opening("goods", &mut scenario.goods)?;
-        loader.opening("money", &mut scenario.money)?;
-        loader.opening("people", &mut scenario.people)?;
-        let people = keys(&scenario.people.accounts, |a| &a.key);
-        loader.flows("goods", &mut scenario.goods, &people)?;
-        loader.flows("money", &mut scenario.money, &people)?;
-        loader.flows("people", &mut scenario.people, &people)?;
-
-        if let Some(file) = loader.declared.keys().next() {
-            let message = if files.contains_key(file) {
-                "такая таблица не используется, проверьте имя файла"
-            } else {
-                "таблица описана, но файла нет"
-            };
-            return Err(file_error(file, message));
-        }
-        let used = |name: &String| loader.provenance.iter().any(|p| p.table == *name);
-        if let Some(extra) = files
-            .keys()
-            .find(|name| name.ends_with(".csv") && !used(name))
-        {
-            return Err(file_error(extra, "лишний файл, проверьте его имя"));
-        }
-        scenario.provenance = loader.provenance;
         scenario.validate()?;
         Ok(scenario)
     }

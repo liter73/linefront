@@ -41,10 +41,11 @@ struct Edge {
 /// поэтому линия обрывается у моря и закрытых стран. Порядок линий и точек зависит только от поля.
 pub fn contour(grid: &Grid, value: impl Fn(CellId) -> Option<f64>, level: f64) -> Vec<Line> {
     let mut next = BTreeMap::new();
-    let (width, height) = (grid.width(), grid.height());
+    let theatre = grid.theatre();
+    let (width, height) = (theatre.width(), theatre.height());
     let row = |y: usize| -> Vec<Option<f64>> {
         (0..width)
-            .map(|x| value(grid.cell(x, y)).map(|c| c - level))
+            .map(|x| value(theatre.cell(x, y)).map(|c| c - level))
             .collect()
     };
     let mut below = row(0);
@@ -61,7 +62,7 @@ pub fn contour(grid: &Grid, value: impl Fn(CellId) -> Option<f64>, level: f64) -
     let point = |edge: Edge| {
         let (x, y) = (edge.x, edge.y);
         let other = if edge.north { (x, y + 1) } else { (x + 1, y) };
-        let cells = [grid.cell(x, y), grid.cell(other.0, other.1)];
+        let cells = [theatre.cell(x, y), theatre.cell(other.0, other.1)];
         let [a, b] = cells.map(|cell| value(cell).unwrap_or(level) - level);
         let [from, to] = cells.map(|cell| grid.cell_center(cell));
         let share = a / (a - b);

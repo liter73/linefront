@@ -3,8 +3,7 @@
 //! Равновеликая азимутальная проекция Ламберта для эллипсоида WGS 84: площадь клетки на карте
 //! равна площади на местности. Формулы: J. P. Snyder, Map Projections, USGS, 1987, раздел 24.
 
-use lf_core::geo::{CELL_M, CellId, GeoPoint, MapPoint, TILE, TILE_CELLS, Theatre};
-use lf_core::id::Id;
+use lf_core::geo::{CELL_M, CellId, GeoPoint, MapPoint, Theatre};
 
 /// Большая полуось и сжатие WGS 84.
 const A: f64 = 6_378_137.0;
@@ -51,12 +50,8 @@ impl Grid {
         self.theatre
     }
 
-    pub fn tiles(&self) -> usize {
-        self.tiles_x() * self.tiles_y()
-    }
-
     pub fn cells(&self) -> usize {
-        self.tiles() * TILE_CELLS
+        self.theatre.cells()
     }
 
     pub fn project(&self, point: GeoPoint) -> MapPoint {
@@ -98,58 +93,23 @@ impl Grid {
     }
 
     pub fn cell_at(&self, point: MapPoint) -> Option<CellId> {
-        let index = |value: f64, tiles: usize| {
-            let cells = tiles * TILE;
+        let index = |value: f64, cells: usize| {
             let place = (value / CELL_M + cells as f64 / 2.0).floor();
             (place >= 0.0 && place < cells as f64).then_some(place as usize)
         };
-        let x = index(point.x, self.tiles_x())?;
-        let y = index(point.y, self.tiles_y())?;
-        Some(self.cell(x, y))
+        let x = index(point.x, self.theatre.width())?;
+        let y = index(point.y, self.theatre.height())?;
+        Some(self.theatre.cell(x, y))
     }
 
     pub fn cell_center(&self, cell: CellId) -> MapPoint {
-        let (x, y) = self.place(cell);
-        let meters = |place: usize, tiles: usize| {
-            (place as f64 + 0.5 - (tiles * TILE) as f64 / 2.0) * CELL_M
-        };
+        let (x, y) = self.theatre.place(cell);
+        let meters =
+            |place: usize, cells: usize| (place as f64 + 0.5 - cells as f64 / 2.0) * CELL_M;
         MapPoint {
-            x: meters(x, self.tiles_x()),
-            y: meters(y, self.tiles_y()),
+            x: meters(x, self.theatre.width()),
+            y: meters(y, self.theatre.height()),
         }
-    }
-
-    pub(crate) fn tiles_x(&self) -> usize {
-        usize::from(self.theatre.tiles_x)
-    }
-
-    pub(crate) fn tiles_y(&self) -> usize {
-        usize::from(self.theatre.tiles_y)
-    }
-
-    /// Клеток с запада на восток.
-    pub(crate) fn width(&self) -> usize {
-        self.tiles_x() * TILE
-    }
-
-    /// Клеток с юга на север.
-    pub(crate) fn height(&self) -> usize {
-        self.tiles_y() * TILE
-    }
-
-    /// Клетка по столбцу и ряду, считая с юго-западного угла карты.
-    pub(crate) fn cell(&self, x: usize, y: usize) -> CellId {
-        let tile = y / TILE * self.tiles_x() + x / TILE;
-        CellId::from_index(tile * TILE_CELLS + y % TILE * TILE + x % TILE)
-    }
-
-    /// Столбец и ряд клетки.
-    pub(crate) fn place(&self, cell: CellId) -> (usize, usize) {
-        let (tile, inner) = (cell.index() / TILE_CELLS, cell.index() % TILE_CELLS);
-        (
-            tile % self.tiles_x() * TILE + inner % TILE,
-            tile / self.tiles_x() * TILE + inner / TILE,
-        )
     }
 }
 
@@ -162,6 +122,8 @@ fn q(sin: f64, e: f64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use lf_core::geo::TILE_CELLS;
+    use lf_core::id::Id;
 
     fn grid(lat: f64, lon: f64) -> Grid {
         Grid::new(Theatre {
@@ -246,8 +208,8 @@ mod tests {
     #[test]
     fn cells_round_trip() {
         let grid = grid(48.75, 33.5);
-        assert_eq!((grid.tiles(), grid.cells()), (616, 616 * 4096));
-        for tile in 0..grid.tiles() {
+        assert_eq!((grid.theatre().tiles(), grid.cells()), (616, 616 * 4096));
+        for tile in 0..grid.theatre().tiles() {
             for inner in [0, 1, 63, 64, 2047, 4032, 4095] {
                 let cell = CellId::from_index(tile * TILE_CELLS + inner);
                 assert_eq!(grid.cell_at(grid.cell_center(cell)), Some(cell));

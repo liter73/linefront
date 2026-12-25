@@ -3,10 +3,9 @@
 use lf_analytics::ExplainError;
 use lf_core::date::SimDate;
 use lf_core::id::InputId;
-use lf_sim::scenario::{Scenario, ScenarioError};
+use lf_sim::scenario::{Files, Scenario, ScenarioError};
 use lf_sim::{InputAction, SECTIONS, SimError, Simulation};
 use lf_store::{Migrations, NewSave, SaveFile, Snapshot, StoreError};
-use std::collections::BTreeMap;
 use std::path::Path;
 
 /// Контрольное состояние пишется в конце каждого тридцатидневного блока истории.
@@ -44,36 +43,28 @@ pub struct ReplayReport {
     pub mismatch: Option<(SimDate, Vec<String>)>,
 }
 
-/// Все разделы пока имеют первую версию. При смене схемы сюда добавляется переход.
+/// Разделы состояния пока имеют первую версию. При смене схемы сюда добавляется переход.
 fn migrations() -> Migrations {
     SECTIONS
         .into_iter()
-        .chain([Scenario::SECTION])
         .fold(Migrations::default(), |all, name| all.with(name, &[]))
+        .with(Scenario::SECTION, &[Scenario::upgrade_from_1])
 }
 
-/// Читает папку сценария: `scenario.toml` и таблицы CSV.
-pub fn read_scenario_folder(folder: &Path) -> Result<BTreeMap<String, String>, SessionError> {
+/// Читает папку сценария: главный файл, таблицы, фигуры карты и рельеф.
+pub fn read_scenario_folder(folder: &Path) -> Result<Files, SessionError> {
     let failed = |path: &Path| {
         let path = path.display().to_string();
         move |source| SessionError::Read { path, source }
     };
-    let mut files = BTreeMap::new();
+    let mut files = Files::new();
     for entry in std::fs::read_dir(folder).map_err(failed(folder))? {
         let path = entry.map_err(failed(folder))?.path();
         let name = path.file_name().unwrap_or_default().to_string_lossy();
-        if name.ends_with(".csv") || name.ends_with(".toml") {
-            let text = std::fs::read_to_string(&path).map_err(|source| {
-                if source.kind() == std::io::ErrorKind::InvalidData {
-                    SessionError::Usage(format!(
-                        "«{}» не в кодировке UTF-8. В Excel выберите «CSV UTF-8»",
-                        path.display()
-                    ))
-                } else {
-                    failed(&path)(source)
-                }
-            })?;
-            files.insert(name.into_owned(), text);
+        let known = [".toml", ".csv", ".geojson", ".png"];
+        if known.iter().any(|end| name.ends_with(end)) {
+            let bytes = std::fs::read(&path).map_err(failed(&path))?;
+            files.insert(name.into_owned(), bytes);
         }
     }
     Ok(files)
@@ -82,7 +73,7 @@ pub fn read_scenario_folder(folder: &Path) -> Result<BTreeMap<String, String>, S
 impl Session {
     pub fn create(
         path: &Path,
-        files: &BTreeMap<String, String>,
+        files: &Files,
         seed: u64,
         replace: bool,
     ) -> Result<Self, SessionError> {

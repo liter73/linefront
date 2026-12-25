@@ -15,7 +15,7 @@ pub struct SpeedMap {
 impl SpeedMap {
     pub fn new(grid: &Grid) -> Self {
         Self {
-            tiles: vec![None; grid.tiles()],
+            tiles: vec![None; grid.theatre().tiles()],
         }
     }
 

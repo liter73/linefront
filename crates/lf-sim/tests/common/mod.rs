@@ -6,10 +6,26 @@ use lf_core::date::SimDate;
 use lf_core::id::{FlowId, GoodId, Id, PeopleAccountId, PersonClassId, StockAccountId};
 use lf_core::num::{Amount, People, Qty};
 use lf_sim::flow::{FlowDef, Per};
-use lf_sim::scenario::{AssetInfo, Scenario};
+use lf_sim::scenario::{AssetInfo, Files, Scenario};
+use std::path::Path;
 
 pub fn day(text: &str) -> SimDate {
     SimDate::parse(text).unwrap()
+}
+
+/// Файлы сценария-образца из папки `data/scenarios`.
+pub fn scenario_files(name: &str) -> Files {
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../data/scenarios")
+        .join(name);
+    std::fs::read_dir(folder)
+        .unwrap()
+        .map(|entry| {
+            let path = entry.unwrap().path();
+            let name = path.file_name().unwrap().to_str().unwrap().to_owned();
+            (name, std::fs::read(path).unwrap())
+        })
+        .collect()
 }
 
 pub fn info(key: &str) -> AssetInfo {
@@ -41,6 +57,7 @@ pub fn empty(start: &str) -> Scenario {
         goods: Default::default(),
         money: Default::default(),
         people: Default::default(),
+        world: None,
     }
 }
 

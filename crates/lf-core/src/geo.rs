@@ -8,6 +8,8 @@ pub const TILE: usize = 64;
 pub const TILE_CELLS: usize = TILE * TILE;
 /// Сторона клетки в метрах.
 pub const CELL_M: f64 = 1000.0;
+/// Предел скорости линии, км/день: быстрее она вышла бы за сутки из блоков, выбранных утром.
+pub const MAX_LINE_SPEED: f64 = 60.0;
 
 /// Сторона, за которую считается контроль.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -108,6 +110,42 @@ pub struct Theatre {
     pub tiles_x: u16,
     /// Блоков с юга на север.
     pub tiles_y: u16,
+}
+
+impl Theatre {
+    pub fn tiles(self) -> usize {
+        usize::from(self.tiles_x) * usize::from(self.tiles_y)
+    }
+
+    pub fn cells(self) -> usize {
+        self.tiles() * TILE_CELLS
+    }
+
+    /// Клеток с запада на восток.
+    pub fn width(self) -> usize {
+        usize::from(self.tiles_x) * TILE
+    }
+
+    /// Клеток с юга на север.
+    pub fn height(self) -> usize {
+        usize::from(self.tiles_y) * TILE
+    }
+
+    /// Клетка по столбцу и ряду, считая с юго-западного угла карты.
+    pub fn cell(self, x: usize, y: usize) -> CellId {
+        let tile = y / TILE * usize::from(self.tiles_x) + x / TILE;
+        CellId::from_index(tile * TILE_CELLS + y % TILE * TILE + x % TILE)
+    }
+
+    /// Столбец и ряд клетки.
+    pub fn place(self, cell: CellId) -> (usize, usize) {
+        let (tile, inner) = (cell.index() / TILE_CELLS, cell.index() % TILE_CELLS);
+        let tiles_x = usize::from(self.tiles_x);
+        (
+            tile % tiles_x * TILE + inner % TILE,
+            tile / tiles_x * TILE + inner / TILE,
+        )
+    }
 }
 
 /// Клетка поля: номер блока, умноженный на 4096, плюс номер внутри блока.

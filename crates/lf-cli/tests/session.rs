@@ -4,11 +4,9 @@ use lf_core::book::BookKind;
 use lf_core::date::SimDate;
 use lf_core::history::SeriesKey;
 use lf_core::journal::{EventKind, HoldingRef};
+use lf_sim::scenario::Files;
 use lf_sim::{InputAction, Simulation};
-use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-
-type Files = BTreeMap<String, String>;
 
 fn sample() -> Files {
     let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/scenarios/core-ledger");
@@ -52,7 +50,7 @@ fn small(flows: &str) -> Files {
         ("goods_flows.csv", format!("{header}{flows}")),
     ]
     .into_iter()
-    .map(|(name, text)| (name.to_owned(), text))
+    .map(|(name, text)| (name.to_owned(), text.into_bytes()))
     .collect()
 }
 
@@ -279,7 +277,7 @@ fn world_without_series_still_runs() {
     let mut files = small("");
     files.insert(
         "goods_opening.csv".to_owned(),
-        "account,asset,amount\n".to_owned(),
+        b"account,asset,amount\n".to_vec(),
     );
     Session::create(&path, &files, 1, false)
         .unwrap()
@@ -289,4 +287,23 @@ fn world_without_series_still_runs() {
     session.advance(0, |_| {}).unwrap();
     session.advance(1, |_| {}).unwrap();
     assert_eq!(session.replay().unwrap().mismatch, None);
+}
+
+/// Файл создан программой этапа 1 командами `new --seed 7` и `run --days 100`.
+#[test]
+fn a_stage_1_file_opens_and_goes_on() {
+    let (_folder, path) = temp();
+    let old = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/stage-1.linefront");
+    std::fs::copy(old, &path).unwrap();
+    let mut session = Session::open(&path).unwrap();
+    assert_eq!(session.sim.date(), day("2000-04-10"));
+    assert!(session.scenario.world.is_none());
+    session.advance(30, |_| {}).unwrap();
+    // Пять снимков было, добавились конец блока истории и последний день.
+    assert_eq!(session.file.check().unwrap(), 7);
+
+    let (_other, fresh_path) = temp();
+    let mut fresh = Session::create(&fresh_path, &sample(), 7, false).unwrap();
+    fresh.advance(130, |_| {}).unwrap();
+    assert_eq!(session.sim.hashes(), fresh.sim.hashes());
 }

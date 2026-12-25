@@ -7,8 +7,8 @@ publish.workspace = true
 
 [dependencies]
 blake3.workspace = true
-csv.workspace = true
 lf-core.workspace = true
+lf-world.workspace = true
 postcard.workspace = true
 serde.workspace = true
 thiserror.workspace = true
