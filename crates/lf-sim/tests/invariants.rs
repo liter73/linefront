@@ -2,49 +2,70 @@
 
 mod common;
 
-use common::{add, add_people, day, flow, goods};
-use lf_core::book::BookKind;
+use common::{account, day, empty, info};
+use lf_core::book::{Asset, BookKind, PostingKind};
 use lf_core::history::{Metric, SeriesKey};
-use lf_core::id::FlowId;
+use lf_core::id::{FlowId, Id, PeopleAccountId};
 use lf_core::journal::Subject;
+use lf_core::num::Amount;
 use lf_sim::flow::{FlowDef, Per};
-use lf_sim::scenario::Scenario;
+use lf_sim::scenario::{BookSetup, Scenario};
 use lf_sim::{InputAction, Simulation};
 use proptest::prelude::*;
 use std::collections::BTreeMap;
 
+/// Черновик потока: откуда, куда, норма, срок, первый день, длина, приоритет, отклонение.
 type Raw = (u32, u32, i64, u8, i32, i32, u8, u16);
 
-fn build(opening: [i64; 3], people: i64, flows: Vec<Raw>) -> Scenario {
-    let opening: Vec<(u32, i64)> = opening.into_iter().zip(1..).map(|(q, a)| (a, q)).collect();
-    let mut scenario = goods("2000-02-20", &opening);
-    let town = add_people(&mut scenario, people);
+/// Книга со счетами world, a, b, c. Внешний счёт отдал миру всё, что есть у остальных.
+fn build<A: Asset>(opening: [i64; 3], flows: Vec<Raw>) -> BookSetup<A> {
+    let mut setup = BookSetup::default();
+    let asset = setup.assets.push(info("asset"));
+    let accounts = ["world", "a", "b", "c"].map(|key| setup.accounts.push(account(key)));
+    let world = -opening.iter().sum::<i64>();
+    setup.opening = accounts
+        .into_iter()
+        .zip([world].into_iter().chain(opening))
+        .map(|(account, raw)| (account, asset, A::Amount::from_raw(raw)))
+        .collect();
+    let start = day("2000-02-20");
     for (from, to, amount, per, starts, length, priority, jitter) in flows {
-        // Получатель 4 означает потребление.
+        // Получатель 4 означает потребление, оно бывает только у товаров.
         let to = (to != 4).then_some(to);
-        if to == Some(from) || (from == 0 && to.is_none()) {
-            continue;
-        }
-        let starts = scenario.start.add_days(starts);
-        let def = FlowDef {
+        let kind = match (from, to) {
+            (0, None) => continue,
+            (_, None) if A::BOOK != BookKind::Goods => continue,
+            (_, None) => PostingKind::Consume,
+            (from, Some(to)) if from == to => continue,
+            (0, Some(_)) => PostingKind::Import,
+            (_, Some(0)) => PostingKind::Export,
+            (_, Some(_)) => PostingKind::Transfer,
+        };
+        let starts = start.add_days(starts);
+        setup.flows.push(FlowDef {
+            key: format!("f{}", setup.flows.len()),
+            name: String::new(),
+            kind,
+            from: accounts[from as usize],
+            to: to.map(|to| accounts[to as usize]),
+            asset,
+            amount: A::Amount::from_raw(amount),
             per: match per {
                 0 => Per::Day,
                 1 => Per::Week,
                 2 => Per::Month,
-                _ => Per::ThousandPeople(town),
+                _ => Per::ThousandPeople(PeopleAccountId(1)),
             },
             starts: Some(starts),
             stops: Some(starts.add_days(length)),
             priority,
             jitter,
-            ..flow(from, to, amount)
-        };
-        add(&mut scenario, def);
+        });
     }
-    scenario
+    setup
 }
 
-fn scenarios() -> impl Strategy<Value = Scenario> {
+fn books<A: Asset + std::fmt::Debug>() -> impl Strategy<Value = BookSetup<A>> {
     let raw = (
         0u32..4,
         0u32..5,
@@ -57,10 +78,18 @@ fn scenarios() -> impl Strategy<Value = Scenario> {
     );
     (
         prop::array::uniform3(0i64..20_000),
-        0i64..5_000,
-        prop::collection::vec(raw, 1..12),
+        prop::collection::vec(raw, 0..10),
     )
-        .prop_map(|(opening, people, flows)| build(opening, people, flows))
+        .prop_map(|(opening, flows)| build(opening, flows))
+}
+
+fn scenarios() -> impl Strategy<Value = Scenario> {
+    (books(), books(), books()).prop_map(|(goods, money, people)| Scenario {
+        goods,
+        money,
+        people,
+        ..empty("2000-02-20")
+    })
 }
 
 proptest! {
@@ -103,26 +132,35 @@ fn check_parts(
     before: &[i64],
     after: &[i64],
 ) -> Result<(), TestCaseError> {
-    let mut change: BTreeMap<u32, i64> = BTreeMap::new();
+    fn ends<A: Asset>(setup: &BookSetup<A>, flow: FlowId) -> (u32, Option<u32>) {
+        let def = &setup.flows[flow];
+        (def.from.index() as u32, def.to.map(|to| to.index() as u32))
+    }
+    let mut change: BTreeMap<(BookKind, u32), i64> = BTreeMap::new();
     for (key, value) in series.iter().zip(after) {
-        if let (Subject::Flow(flow), Metric::Done) = (key.subject, key.metric)
-            && flow.book == BookKind::Goods
-        {
-            let def = &scenario.goods.flows[flow.flow];
-            *change.entry(def.from.0).or_default() -= value;
-            if let Some(to) = def.to {
-                *change.entry(to.0).or_default() += value;
+        if let (Subject::Flow(flow), Metric::Done) = (key.subject, key.metric) {
+            let (from, to) = match flow.book {
+                BookKind::Goods => ends(&scenario.goods, flow.flow),
+                BookKind::Money => ends(&scenario.money, flow.flow),
+                BookKind::People => ends(&scenario.people, flow.flow),
+            };
+            prop_assert!(*value >= 0);
+            *change.entry((flow.book, from)).or_default() -= value;
+            if let Some(to) = to {
+                *change.entry((flow.book, to)).or_default() += value;
             }
         }
     }
+    let mut checked = 0;
     for ((key, old), new) in series.iter().zip(before).zip(after) {
-        if let Subject::Holding(holding) = key.subject
-            && holding.book == BookKind::Goods
-        {
+        if let Subject::Holding(holding) = key.subject {
             prop_assert!(*new >= 0);
-            let expected = change.get(&holding.account).copied().unwrap_or(0);
-            prop_assert_eq!(new - old, expected);
+            let place = (holding.book, holding.account);
+            prop_assert_eq!(new - old, change.get(&place).copied().unwrap_or(0));
+            checked += 1;
         }
     }
+    // По три внутренних счёта в каждой из трёх книг.
+    prop_assert_eq!(checked, 9);
     Ok(())
 }
