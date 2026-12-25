@@ -2,7 +2,7 @@
 
 use crate::flow::{FlowDef, phase_of};
 use crate::scenario::BookSetup;
-use lf_core::book::{AccountKind, Asset, Book, BookError, BookState, PostCtx, Posting};
+use lf_core::book::{AccountKind, Asset, Book, BookError, BookKind, BookState, PostCtx, Posting};
 use lf_core::date::SimDate;
 use lf_core::history::{Metric, SeriesKey};
 use lf_core::id::{EventId, FlowId, Id, Table};
@@ -11,7 +11,7 @@ use lf_core::journal::{
 };
 use lf_core::num::{Amount, Carry, NumError, allocate};
 use lf_core::phase::{Module, Phase};
-use lf_core::rng::RngRoot;
+use lf_core::rng::{Family, RngRoot};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -197,7 +197,7 @@ impl<A: Asset> System<A> {
                 metric: Metric::Balance,
             });
         let flows = self.defs.iter().flat_map(|(id, _)| {
-            [Metric::Done, Metric::Planned].map(|metric| SeriesKey {
+            [Metric::Done, Metric::Short].map(|metric| SeriesKey {
                 subject: Self::subject(id),
                 metric,
             })
@@ -210,7 +210,7 @@ impl<A: Asset> System<A> {
             row.push(self.book.balance(*account, *asset).raw());
         }
         for (done, planned) in self.done.iter().zip(&self.planned) {
-            row.extend([*done, *planned]);
+            row.extend([*done, planned - done]);
         }
     }
 
@@ -245,7 +245,12 @@ impl<A: Asset> System<A> {
         }
     }
 
-    /// Решение игрока меняет норму потока.
+    /// Первый день потока и первый день без него. Нет, если потока с таким номером нет.
+    pub fn schedule(&self, id: FlowId) -> Option<(Option<SimDate>, Option<SimDate>)> {
+        (id.index() < self.defs.len()).then(|| (self.defs[id].starts, self.defs[id].stops))
+    }
+
+    /// Решение игрока меняет норму потока, который сейчас идёт.
     pub fn change_amount(
         &mut self,
         id: FlowId,
@@ -255,7 +260,7 @@ impl<A: Asset> System<A> {
     ) {
         let state = &mut self.flows[id.index()];
         let before = std::mem::replace(&mut state.amount, amount);
-        if before == amount || !state.running {
+        if before == amount {
             return;
         }
         let average = |value| {
@@ -314,7 +319,7 @@ impl<A: Asset> System<A> {
         }
     }
 
-    fn plan(&mut self, id: FlowId, ctx: &DayCtx<'_>) -> Result<i64, NumError> {
+    fn plan(&mut self, id: FlowId, ctx: &DayCtx<'_>, jitter: &Family) -> Result<i64, NumError> {
         let def = &self.defs[id];
         let state = &mut self.flows[id.index()];
         if !state.running || state.amount == 0 {
@@ -326,16 +331,8 @@ impl<A: Asset> System<A> {
         if def.jitter == 0 || base == 0 {
             return Ok(base);
         }
-        let system = match A::BOOK {
-            lf_core::book::BookKind::Goods => "flow.goods",
-            lf_core::book::BookKind::Money => "flow.money",
-            lf_core::book::BookKind::People => "flow.people",
-        };
         let limit = i64::from(def.jitter);
-        let shift = ctx
-            .rng
-            .stream(system, ctx.date, u64::from(id.0), "jitter")
-            .between(-limit, limit);
+        let shift = jitter.stream(u64::from(id.0)).between(-limit, limit);
         let planned = i128::from(base) * i128::from(1000 + shift) / 1000;
         i64::try_from(planned).map_err(|_| NumError::Overflow)
     }
@@ -348,12 +345,20 @@ impl<A: Asset> System<A> {
         let Some(ids) = self.index.by_phase.get(&phase).cloned() else {
             return Ok(());
         };
+        let system = match A::BOOK {
+            BookKind::Goods => "flow.goods",
+            BookKind::Money => "flow.money",
+            BookKind::People => "flow.people",
+        };
+        let jitter = ctx.rng.family(system, ctx.date, "jitter");
         for id in &ids {
-            let planned = self.plan(*id, ctx).map_err(|source| BookError::Number {
-                book: A::BOOK,
-                account: self.defs[*id].key.clone(),
-                source,
-            })?;
+            let planned = self
+                .plan(*id, ctx, &jitter)
+                .map_err(|source| BookError::Number {
+                    book: A::BOOK,
+                    account: self.defs[*id].key.clone(),
+                    source,
+                })?;
             self.planned[id.index()] = planned;
         }
         let source = |id: &FlowId| (self.defs[*id].from, self.defs[*id].asset);
@@ -438,7 +443,7 @@ impl<A: Asset> System<A> {
                 continue;
             }
             let short = missing(self, *id);
-            self.flows[id.index()].short = short;
+            let before = std::mem::replace(&mut self.flows[id.index()].short, short);
             match deficit {
                 Some(deficit) if short > 0 => {
                     let cause = CauseLink {
@@ -454,9 +459,12 @@ impl<A: Asset> System<A> {
                         &[cause],
                     );
                 }
-                _ => ctx
-                    .journal
-                    .close(EpisodeKind::FlowShortfall, Self::subject(*id), ctx.date),
+                // Эпизод открыт только у потока, который недодал в прошлый раз.
+                _ if before > 0 => {
+                    ctx.journal
+                        .close(EpisodeKind::FlowShortfall, Self::subject(*id), ctx.date);
+                }
+                _ => {}
             }
         }
     }

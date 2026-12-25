@@ -1,7 +1,10 @@
 //! Независимые потоки случайных чисел.
 //!
-//! Поток определяется seed мира и ключом «система, дата, сущность, назначение», поэтому новый
+//! Поток определяется seed мира и ключом «система, дата, назначение, сущность», поэтому новый
 //! потребитель случайности не меняет чужие числа, а сохранять нужно только seed.
+//!
+//! Ключ ChaCha выводится через blake3 один раз на систему, дату и назначение. Сущность задаёт
+//! номер потока ChaCha: разные номера при одном ключе дают независимые ряды.
 
 use crate::date::SimDate;
 use rand_chacha::ChaCha8Rng;
@@ -17,7 +20,7 @@ impl RngRoot {
         Self { seed }
     }
 
-    pub fn stream(&self, system: &str, date: SimDate, entity: u64, purpose: &str) -> Stream {
+    pub fn family(&self, system: &str, date: SimDate, purpose: &str) -> Family {
         let mut hasher = blake3::Hasher::new();
         hasher.update(&self.seed.to_le_bytes());
         for text in [system, purpose] {
@@ -25,8 +28,18 @@ impl RngRoot {
             hasher.update(text.as_bytes());
         }
         hasher.update(&date.days().to_le_bytes());
-        hasher.update(&entity.to_le_bytes());
-        Stream(ChaCha8Rng::from_seed(*hasher.finalize().as_bytes()))
+        Family(ChaCha8Rng::from_seed(*hasher.finalize().as_bytes()))
+    }
+}
+
+/// Потоки всех сущностей одной системы на один день.
+pub struct Family(ChaCha8Rng);
+
+impl Family {
+    pub fn stream(&self, entity: u64) -> Stream {
+        let mut rng = self.0.clone();
+        rng.set_stream(entity);
+        Stream(rng)
     }
 }
 
@@ -62,7 +75,8 @@ mod tests {
 
     fn first(seed: u64, system: &str, day: i32, entity: u64, purpose: &str) -> u64 {
         RngRoot::new(seed)
-            .stream(system, SimDate::from_days(day), entity, purpose)
+            .family(system, SimDate::from_days(day), purpose)
+            .stream(entity)
             .next_u64()
     }
 
@@ -86,13 +100,15 @@ mod tests {
     fn first_number_is_pinned() {
         assert_eq!(
             first(42, "flow", 100, 7, "jitter"),
-            16_902_806_684_787_833_854
+            5_133_249_978_667_327_586
         );
     }
 
     #[test]
     fn range_is_covered_and_respected() {
-        let mut stream = RngRoot::new(1).stream("test", SimDate::from_days(0), 0, "range");
+        let mut stream = RngRoot::new(1)
+            .family("test", SimDate::from_days(0), "range")
+            .stream(0);
         let mut seen = [0u32; 5];
         for _ in 0..5000 {
             seen[(stream.between(-2, 2) + 2) as usize] += 1;

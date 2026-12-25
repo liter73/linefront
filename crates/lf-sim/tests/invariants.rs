@@ -5,6 +5,7 @@ mod common;
 use common::{add, add_people, day, flow, goods};
 use lf_core::book::BookKind;
 use lf_core::history::{Metric, SeriesKey};
+use lf_core::id::FlowId;
 use lf_core::journal::Subject;
 use lf_sim::flow::{FlowDef, Per};
 use lf_sim::scenario::Scenario;
@@ -76,8 +77,10 @@ proptest! {
                 amount: change,
                 effective: day("2000-03-03"),
             };
-            whole.queue_input(action).unwrap();
-            split.queue_input(action).unwrap();
+            // Поток, который в этот день не идёт, изменить нельзя.
+            let runs = scenario.goods.flows[FlowId(0)].runs_on(day("2000-03-03"));
+            prop_assert_eq!(whole.queue_input(action).is_ok(), runs);
+            prop_assert_eq!(split.queue_input(action).is_ok(), runs);
         }
         let series = whole.series();
         let mut before = whole.row();

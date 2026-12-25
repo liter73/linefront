@@ -52,11 +52,14 @@ pub struct PlayerInput {
 struct CoreState {
     date: SimDate,
     seed: u64,
-    inputs: Vec<PlayerInput>,
     journal: Journal,
 }
 
+/// Разделы состояния, которые отдаёт `sections`.
+pub const SECTIONS: [&str; 5] = [CORE, INPUTS, GOODS, MONEY, PEOPLE];
+
 const CORE: &str = "core";
+const INPUTS: &str = "inputs";
 const GOODS: &str = "goods";
 const MONEY: &str = "money";
 const PEOPLE: &str = "people";
@@ -64,6 +67,8 @@ const SECTION_VERSION: u32 = 1;
 
 pub struct Simulation {
     core: CoreState,
+    /// Журнал действий игрока: вход симуляции, а не её состояние, поэтому в хеш дня не входит.
+    inputs: Vec<PlayerInput>,
     goods: System<GoodId>,
     money: System<CurrencyId>,
     people: System<PersonClassId>,
@@ -79,9 +84,9 @@ impl Simulation {
             core: CoreState {
                 date: start,
                 seed,
-                inputs: Vec::new(),
                 journal: Journal::default(),
             },
+            inputs: Vec::new(),
             goods: System::new(&scenario.goods, start).map_err(opening)?,
             money: System::new(&scenario.money, start).map_err(opening)?,
             people: System::new(&scenario.people, start).map_err(opening)?,
@@ -113,6 +118,8 @@ impl Simulation {
         scenario.validate()?;
         Ok(Self {
             core: postcard::from_bytes(bytes(CORE)?).map_err(|e| named(CORE)(e.to_string()))?,
+            inputs: postcard::from_bytes(bytes(INPUTS)?)
+                .map_err(|e| named(INPUTS)(e.to_string()))?,
             goods: System::restore(&scenario.goods, bytes(GOODS)?).map_err(named(GOODS))?,
             money: System::restore(&scenario.money, bytes(MONEY)?).map_err(named(MONEY))?,
             people: System::restore(&scenario.people, bytes(PEOPLE)?).map_err(named(PEOPLE))?,
@@ -129,7 +136,7 @@ impl Simulation {
     }
 
     pub fn inputs(&self) -> &[PlayerInput] {
-        &self.core.inputs
+        &self.inputs
     }
 
     pub fn open_episodes(&self) -> impl Iterator<Item = &Episode> {
@@ -169,9 +176,10 @@ impl Simulation {
     }
 
     pub fn sections(&self) -> Vec<Section> {
-        let core = postcard::to_allocvec(&self.core).expect("состояние всегда можно записать");
+        let error = "состояние всегда можно записать";
         [
-            (CORE, core),
+            (CORE, postcard::to_allocvec(&self.core).expect(error)),
+            (INPUTS, postcard::to_allocvec(&self.inputs).expect(error)),
             (GOODS, self.goods.encode(Vec::new())),
             (MONEY, self.money.encode(Vec::new())),
             (PEOPLE, self.people.encode(Vec::new())),
@@ -188,11 +196,13 @@ impl Simulation {
     pub fn hashes(&self) -> Vec<(String, Hash)> {
         self.sections()
             .into_iter()
+            .filter(|section| section.name != INPUTS)
             .map(|section| (section.name, *blake3::hash(&section.bytes).as_bytes()))
             .collect()
     }
 
-    /// Ставит действие в очередь. Дата вступления обязана быть позже текущей.
+    /// Ставит действие в очередь. Дата вступления обязана быть позже текущей, а поток в этот день
+    /// обязан идти по расписанию сценария: иначе действие ничего бы не изменило.
     pub fn queue_input(&mut self, action: InputAction) -> Result<InputId, SimError> {
         let InputAction::ChangeFlow {
             flow,
@@ -209,16 +219,27 @@ impl Simulation {
         if amount < 0 {
             return reject("норма не может быть отрицательной".to_owned());
         }
-        let count = match flow.book {
-            BookKind::Goods => self.goods.flows.len(),
-            BookKind::Money => self.money.flows.len(),
-            BookKind::People => self.people.flows.len(),
+        let schedule = match flow.book {
+            BookKind::Goods => self.goods.schedule(flow.flow),
+            BookKind::Money => self.money.schedule(flow.flow),
+            BookKind::People => self.people.schedule(flow.flow),
         };
-        if flow.flow.index() >= count {
+        let Some((starts, stops)) = schedule else {
             return reject("такого потока нет".to_owned());
+        };
+        if let Some(day) = starts.filter(|day| *day > effective) {
+            return reject(format!(
+                "по сценарию поток начинается {day}, на {effective} менять нечего"
+            ));
         }
-        let id = InputId::from_index(self.core.inputs.len());
-        self.core.inputs.push(PlayerInput {
+        if let Some(day) = stops.filter(|day| *day <= effective) {
+            return reject(format!(
+                "по сценарию поток идёт по {}, на {effective} менять нечего",
+                day.add_days(-1)
+            ));
+        }
+        let id = InputId::from_index(self.inputs.len());
+        self.inputs.push(PlayerInput {
             id,
             queued: self.core.date,
             action,
@@ -260,7 +281,7 @@ impl Simulation {
         self.goods.open_day(&mut ctx);
         self.money.open_day(&mut ctx);
         self.people.open_day(&mut ctx);
-        for input in &self.core.inputs {
+        for input in &self.inputs {
             let InputAction::ChangeFlow {
                 flow: FlowRef { book, flow },
                 amount,
