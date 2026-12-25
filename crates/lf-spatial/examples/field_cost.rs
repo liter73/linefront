@@ -8,8 +8,8 @@
 )]
 
 use lf_core::geo::{CellId, GeoPoint, TILE, Theatre};
-use lf_core::id::Id;
-use lf_spatial::{ControlField, Grid, Ground, SpeedMap};
+use lf_core::id::{Id, StateId};
+use lf_spatial::{ControlField, Grid, Ground, Line, SpeedMap, areas, contour};
 use std::time::Instant;
 
 fn main() {
@@ -33,7 +33,7 @@ fn main() {
             let (x, y) = place(id);
             let lake = (x - 900.0).abs() < 200.0 && (y - 1300.0).abs() < 40.0;
             if y > 60.0 + 0.05 * x && !lake {
-                ground.open(id, None);
+                ground.open(id, Some(StateId(u32::from(x > 1000.0))));
             }
             for area in 0..8 {
                 let y0 = 90.0 + 180.0 * f64::from(area);
@@ -61,8 +61,18 @@ fn main() {
         }
         let per_day = clock.elapsed().as_secs_f64() * 1000.0 / f64::from(days);
         let bytes = field.encode().len() as f64 / 1e6;
+        let clock = Instant::now();
+        let found = areas(&ground, &field, 2);
+        let measure = clock.elapsed().as_secs_f64() * 1000.0;
+        let clock = Instant::now();
+        let lines = contour(&grid, |id| ground.is_open(id).then(|| field.at(id)), 0.0);
+        let draw = clock.elapsed().as_secs_f64() * 1000.0;
+        let length: f64 = lines.iter().map(Line::length_km).sum();
         println!(
-            "до {fastest:>4} км/день: подшагов {substeps:>3}, {per_day:>7.1} мс/день, состояние {bytes:.1} МБ"
+            "до {fastest:>4} км/день: подшагов {substeps:>3}, {per_day:>7.1} мс/день, \
+             состояние {bytes:.1} МБ; площади {:.0} км² за {measure:.1} мс, \
+             линия {length:.0} км за {draw:.1} мс",
+            found.plus()
         );
     }
 }

@@ -127,6 +127,16 @@ impl Grid {
         usize::from(self.theatre.tiles_y)
     }
 
+    /// Клеток с запада на восток.
+    pub(crate) fn width(&self) -> usize {
+        self.tiles_x() * TILE
+    }
+
+    /// Клеток с юга на север.
+    pub(crate) fn height(&self) -> usize {
+        self.tiles_y() * TILE
+    }
+
     /// Клетка по столбцу и ряду, считая с юго-западного угла карты.
     pub(crate) fn cell(&self, x: usize, y: usize) -> CellId {
         let tile = y / TILE * self.tiles_x() + x / TILE;

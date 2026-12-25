@@ -3,12 +3,19 @@
 //! Крейт не знает, чьи силы двигают линию и какие страны лежат на карте. Он получает
 //! скорость и местность по клеткам и возвращает поле.
 
+mod area;
 mod field;
+mod front;
 mod grid;
 mod ground;
+mod sites;
 mod speed;
+mod threads;
 
+pub use area::{Areas, StateArea, areas};
 pub use field::{ControlField, FieldDay, FieldError};
+pub use front::{Line, contour};
 pub use grid::Grid;
 pub use ground::Ground;
+pub use sites::{SiteChange, SiteControl};
 pub use speed::{SpeedMap, UsedSpeed};

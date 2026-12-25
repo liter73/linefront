@@ -56,6 +56,15 @@ impl Ground {
     pub(crate) fn open_tile(&self, tile: usize) -> &[bool] {
         &self.open[tile * TILE_CELLS..(tile + 1) * TILE_CELLS]
     }
+
+    /// Номера стран в открытых клетках блока. У закрытой клетки и клетки без страны номера нет.
+    pub(crate) fn open_states(&self, tile: usize) -> impl Iterator<Item = Option<usize>> {
+        let states = &self.state[tile * TILE_CELLS..(tile + 1) * TILE_CELLS];
+        self.open_tile(tile)
+            .iter()
+            .zip(states)
+            .map(|(open, state)| (*open && *state != NO_STATE).then_some(usize::from(*state)))
+    }
 }
 
 #[cfg(test)]

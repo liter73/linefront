@@ -4,6 +4,7 @@
 //! площадь сохраняется точно. Каждый блок читает неизменное состояние и пишет свой новый массив,
 //! так что порядок потоков не влияет на результат.
 
+use crate::threads::for_each;
 use crate::{Grid, Ground, SpeedMap, UsedSpeed};
 use lf_core::geo::{CellId, TILE, TILE_CELLS};
 use lf_core::id::Id;
@@ -99,6 +100,15 @@ impl ControlField {
     /// Значение поля. В закрытой клетке смысла не имеет.
     pub fn at(&self, cell: CellId) -> f64 {
         self.values[cell.index()]
+    }
+
+    /// Значения клеток одного блока.
+    pub(crate) fn tile(&self, tile: usize) -> &[f64] {
+        &self.values[tile * TILE_CELLS..(tile + 1) * TILE_CELLS]
+    }
+
+    pub(crate) fn tiles(&self) -> usize {
+        self.active.len()
     }
 
     /// Считает один день. После `OutOfRange` состояние испорчено.
@@ -500,15 +510,4 @@ impl Window {
 /// Для NaN ответ тоже «нет».
 fn within(value: f64, limit: f64) -> bool {
     value.abs() <= limit
-}
-
-#[cfg(feature = "parallel")]
-fn for_each<T: Send>(jobs: Vec<T>, work: impl Fn(T) + Sync + Send) {
-    use rayon::prelude::*;
-    jobs.into_par_iter().for_each(work);
-}
-
-#[cfg(not(feature = "parallel"))]
-fn for_each<T>(jobs: Vec<T>, work: impl Fn(T)) {
-    jobs.into_iter().for_each(work);
 }
