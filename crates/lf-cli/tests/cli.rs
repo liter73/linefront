@@ -99,16 +99,42 @@ fn whole_story_from_new_to_verify() {
     assert!(text.contains("дней: 120. Все хеши совпали"), "{text}");
 }
 
-#[test]
-fn borders_that_do_not_meet_are_reported() {
+/// Копия «Двух берегов» в папке «карта», которую можно менять.
+fn map_to_edit() -> tempfile::TempDir {
     let folder = tempfile::tempdir().unwrap();
-    let at = folder.path();
+    let to = folder.path().join("карта");
     let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/scenarios/two-banks");
-    std::fs::create_dir(at.join("карта")).unwrap();
+    std::fs::create_dir(&to).unwrap();
     for entry in std::fs::read_dir(source).unwrap() {
         let path = entry.unwrap().path();
-        std::fs::copy(&path, at.join("карта").join(path.file_name().unwrap())).unwrap();
+        std::fs::copy(&path, to.join(path.file_name().unwrap())).unwrap();
     }
+    folder
+}
+
+/// Без сил линия стоит, и программа обязана сказать почему.
+#[test]
+fn a_map_without_forces_says_so() {
+    let folder = map_to_edit();
+    let at = folder.path();
+    let table = at.join("карта/front_speed.csv");
+    let text = std::fs::read_to_string(&table).unwrap();
+    std::fs::write(&table, text.lines().next().unwrap()).unwrap();
+    let why = "Войск на карте пока нет, поэтому линия стоит на месте";
+    let text = ok(at, &["new", "--scenario", "карта", "--out", "мир"]);
+    assert!(text.contains(why), "{text}");
+    ok(at, &["run", "мир", "--days", "5"]);
+    let text = ok(at, &["front", "мир", "--since", "2000-01-01"]);
+    assert!(text.contains(why), "{text}");
+    assert!(text.contains("контроль не менялся"), "{text}");
+    let text = ok(at, &["inspect", "мир"]);
+    assert!(text.contains("Карта: 256 × 192 км"), "{text}");
+}
+
+#[test]
+fn borders_that_do_not_meet_are_reported() {
+    let folder = map_to_edit();
+    let at = folder.path();
     let new = |out: &str| ok(at, &["new", "--scenario", "карта", "--out", out]);
     assert!(!new("ровно").contains("Границы стран"));
 
@@ -123,6 +149,89 @@ fn borders_that_do_not_meet_are_reported() {
         "{text}"
     );
     assert!(text.contains("общей 0 км²"), "{text}");
+}
+
+#[test]
+fn front_says_why() {
+    let folder = tempfile::tempdir().unwrap();
+    let at = folder.path();
+    let scenario = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/scenarios/two-banks");
+    let scenario = scenario.to_str().unwrap();
+    ok(at, &["new", "--scenario", scenario, "--out", "карта"]);
+    ok(at, &["run", "карта", "--days", "200"]);
+    let text = ok(at, &["front", "карта"]);
+    assert!(text.contains("Линия фронта на 2000-07-19"), "{text}");
+    // Занятый участок и земля за линией показаны по странам.
+    assert!(
+        text.contains("Западная республика") && text.contains("Восточный союз"),
+        "{text}"
+    );
+    assert!(text.contains("«Береговой»"), "{text}");
+    assert!(!text.contains("Перемены"), "{text}");
+
+    let text = ok(
+        at,
+        &[
+            "front",
+            "карта",
+            "--date",
+            "2000-06-30",
+            "--since",
+            "2000-01-10",
+        ],
+    );
+    assert!(text.contains("Линия фронта на 2000-06-30"), "{text}");
+    for expected in [
+        "участок давления «Наступление к реке»",
+        "участок давления «Давление на юге»",
+        "«Пограничный» стал спорным",
+        "«Заречный» перешёл под контроль: Западная республика",
+    ] {
+        assert!(text.contains(expected), "нет «{expected}»:\n{text}");
+    }
+
+    ok(
+        at,
+        &[
+            "front",
+            "карта",
+            "--date",
+            "2000-01-01",
+            "--geojson",
+            "линия.geojson",
+        ],
+    );
+    let lines = std::fs::read_to_string(at.join("линия.geojson")).unwrap();
+    let lines: serde_json::Value = serde_json::from_str(&lines).unwrap();
+    let features = lines["features"].as_array().unwrap();
+    let levels: Vec<f64> = features
+        .iter()
+        .map(|feature| feature["properties"]["level"].as_f64().unwrap())
+        .collect();
+    assert_eq!(levels, [0.0, 0.5, -0.5]);
+    // В первый день линия идёт по границе стран: меридиан 0, широта от 0 до 0,6°.
+    let points = features[0]["geometry"]["coordinates"].as_array().unwrap();
+    let border = points.iter().flat_map(|line| line.as_array().unwrap());
+    let border = border.filter(|p| p[1].as_f64().unwrap() > 0.05 && p[1].as_f64().unwrap() < 0.55);
+    let mut count = 0;
+    for point in border {
+        assert!(point[0].as_f64().unwrap().abs() < 0.002, "{point}");
+        count += 1;
+    }
+    assert!(count > 50, "точек на границе {count}");
+
+    let core = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/scenarios/core-ledger");
+    ok(
+        at,
+        &[
+            "new",
+            "--scenario",
+            core.to_str().unwrap(),
+            "--out",
+            "счета",
+        ],
+    );
+    assert!(fails(at, &["front", "счета"]).contains("нет карты"));
 }
 
 #[test]

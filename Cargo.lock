@@ -471,6 +471,7 @@ version = "0.1.0"
 dependencies = [
  "lf-core",
  "lf-sim",
+ "lf-spatial",
  "lf-store",
  "thiserror",
 ]
@@ -483,8 +484,11 @@ dependencies = [
  "lf-analytics",
  "lf-core",
  "lf-sim",
+ "lf-spatial",
  "lf-store",
+ "lf-world",
  "rusqlite",
+ "serde_json",
  "tempfile",
  "thiserror",
 ]

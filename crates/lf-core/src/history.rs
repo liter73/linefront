@@ -2,6 +2,7 @@
 
 use crate::date::SimDate;
 use crate::journal::{Episode, Event, Subject};
+use crate::picture::Frame;
 use serde::{Deserialize, Serialize};
 
 pub type Hash = [u8; 32];
@@ -30,6 +31,9 @@ pub enum Metric {
     Contested,
     /// Прирост площади стороны «плюс» за день от одного источника, тысячные км².
     Gain,
+    /// Кто контролирует объект: 2 и −2 — сторона «плюс» и «минус», 1 и −1 — объект спорный, а
+    /// последним его держала сторона «плюс» или «минус».
+    Control,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -47,6 +51,8 @@ pub struct DayRecord {
     pub closed: Vec<Episode>,
     /// Значения рядов в порядке, который симуляция объявила при создании.
     pub row: Vec<i64>,
+    /// Как за день изменилась картина поля. Нет у мира без карты.
+    pub frame: Option<Frame>,
 }
 
 /// Один хеш мира из хешей всех разделов.

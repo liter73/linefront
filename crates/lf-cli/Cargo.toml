@@ -14,11 +14,14 @@ clap.workspace = true
 lf-analytics.workspace = true
 lf-core.workspace = true
 lf-sim.workspace = true
+lf-spatial.workspace = true
 lf-store.workspace = true
+lf-world.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
 rusqlite.workspace = true
+serde_json.workspace = true
 tempfile.workspace = true
 
 [lints]

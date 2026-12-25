@@ -1,11 +1,13 @@
 use lf_core::book::BookKind;
 use lf_core::date::SimDate;
+use lf_core::geo::{GeoPoint, Theatre};
 use lf_core::history::{DayRecord, Hash, Metric, Section, SeriesKey};
 use lf_core::id::{EpisodeId, EventId, FlowId};
 use lf_core::journal::{
     CauseLink, CauseRef, CauseRole, Episode, EpisodeKind, Event, EventKind, FlowRef, Subject,
 };
 use lf_core::phase::Phase;
+use lf_core::picture::Picture;
 use lf_store::{Migrations, NewSave, SaveFile, Snapshot, StoreError};
 use std::path::{Path, PathBuf};
 
@@ -52,6 +54,24 @@ fn hashes(date: SimDate) -> Vec<(String, Hash)> {
     vec![("world".to_owned(), hash)]
 }
 
+/// Граница на карте из двух блоков, которая два дня из трёх сдвигается на ряд клеток.
+fn picture(date: SimDate) -> Picture {
+    let theatre = Theatre {
+        center: GeoPoint::from_degrees(0.0, 0.0).unwrap(),
+        tiles_x: 1,
+        tiles_y: 2,
+    };
+    let day = date.days() - start().days();
+    let line = (day - day / 3) as usize;
+    let value = |index: usize| match index {
+        ..50 => None,
+        _ if index / 64 < line => Some(1.0),
+        _ => Some(-0.5),
+    };
+    let bytes = (0..theatre.cells()).map(|index| Picture::byte(value(index)));
+    Picture::new(theatre, bytes.collect())
+}
+
 fn record(date: SimDate) -> DayRecord {
     DayRecord {
         date,
@@ -59,6 +79,7 @@ fn record(date: SimDate) -> DayRecord {
         events: Vec::new(),
         closed: Vec::new(),
         row: row(date),
+        frame: Some(picture(date.add_days(-1)).changes(&picture(date))),
     }
 }
 
@@ -79,6 +100,7 @@ fn create(path: &Path, replace: bool) -> Result<SaveFile, StoreError> {
         series: &keys,
         row: &row(start()),
         hashes: &hashes(start()),
+        picture: Some(&picture(start())),
     };
     SaveFile::create(path, &new, replace)
 }
@@ -87,7 +109,7 @@ fn advance(file: &mut SaveFile, days: i32) {
     let mut date = file.date();
     for _ in 0..days {
         date = date.next();
-        file.push_day(&record(date));
+        file.push_day(&record(date)).unwrap();
     }
     save(file, date, Vec::new());
 }
@@ -138,6 +160,13 @@ fn series_survive_reopening_inside_a_block() {
         assert_series(&file, index, start().add_days(40), start().add_days(41));
     }
     assert!(file.series(key(300), start(), end).unwrap().is_empty());
+    for offset in 0..=100 {
+        let date = start().add_days(offset);
+        assert_eq!(file.picture(date).unwrap(), Some(picture(date)), "{date}");
+    }
+    for date in [start().add_days(-1), end.next()] {
+        assert_eq!(file.picture(date).unwrap(), None);
+    }
     // Контрольные состояния: начальное и пять записей.
     assert_eq!(file.check().unwrap(), 6);
 }
@@ -149,7 +178,7 @@ fn days_after_last_checkpoint_are_not_half_written() {
     advance(&mut file, 10);
     let saved = file.date();
     for offset in 1..50 {
-        file.push_day(&record(saved.add_days(offset)));
+        file.push_day(&record(saved.add_days(offset))).unwrap();
     }
     drop(file);
     let file = SaveFile::open(&path).unwrap();
@@ -158,6 +187,7 @@ fn days_after_last_checkpoint_are_not_half_written() {
     let beyond = file.series(key(3), saved.next(), saved.add_days(60));
     assert!(beyond.unwrap().is_empty());
     assert!(file.day_hashes(saved.next()).unwrap().is_empty());
+    assert_eq!(file.picture(saved.next()).unwrap(), None);
 }
 
 #[test]
@@ -186,12 +216,13 @@ fn events_and_episodes_are_found_by_subject_and_period() {
         integral: 10,
         causes: Vec::new(),
     };
-    file.push_day(&record(day(1)));
+    file.push_day(&record(day(1))).unwrap();
     file.push_day(&DayRecord {
         events: vec![event.clone()],
         ..record(day(2))
-    });
-    file.push_day(&record(day(3)));
+    })
+    .unwrap();
+    file.push_day(&record(day(3))).unwrap();
     save(&mut file, day(3), vec![&open]);
     assert_eq!(file.event(EventId(0)).unwrap(), Some(event.clone()));
     assert_eq!(file.event(EventId(1)).unwrap(), None);
@@ -214,11 +245,12 @@ fn events_and_episodes_are_found_by_subject_and_period() {
         integral: 20,
         ..open
     };
-    file.push_day(&record(day(4)));
+    file.push_day(&record(day(4))).unwrap();
     file.push_day(&DayRecord {
         closed: vec![closed.clone()],
         ..record(day(5))
-    });
+    })
+    .unwrap();
     save(&mut file, day(5), Vec::new());
     assert!(file.open_episodes().unwrap().is_empty());
     let found = |from, to| file.episodes_of(subject(1), day(from), day(to)).unwrap();
@@ -371,6 +403,77 @@ fn damaged_history_is_noticed() {
     }
 }
 
+/// Пропавший, испорченный или чужой день карты не должен превращаться в неверную линию.
+#[test]
+fn damaged_pictures_are_noticed() {
+    let (_folder, path) = temp();
+    let mut file = create(&path, false).unwrap();
+    advance(&mut file, 40);
+    drop(file);
+    let whole = std::fs::read(&path).unwrap();
+    // Мир начинается 20 декабря, полные картины записаны в первый день и на 5-й и 35-й дни.
+    let day = |offset: i32| start().days() + offset;
+    for (what, sql) in [
+        (
+            "нет дня",
+            format!("DELETE FROM frame WHERE day = {}", day(37)),
+        ),
+        (
+            "нет начала",
+            format!("DELETE FROM frame WHERE day = {}", day(0)),
+        ),
+        (
+            "нет конца",
+            format!("DELETE FROM frame WHERE day = {}", day(40)),
+        ),
+        (
+            "не читается",
+            format!("UPDATE frame SET data = x'0011' WHERE day = {}", day(37)),
+        ),
+        (
+            "чужие данные",
+            format!(
+                "UPDATE frame SET data = (SELECT data FROM frame WHERE day = {}) WHERE day = {}",
+                day(35),
+                day(37)
+            ),
+        ),
+    ] {
+        std::fs::write(&path, &whole).unwrap();
+        edit(&path, &sql);
+        let verdict = SaveFile::open(&path).and_then(|file| file.check());
+        assert!(matches!(verdict, Err(StoreError::Corrupt(_))), "{what}");
+    }
+}
+
+/// Первая версия формата не хранила картину карты.
+#[test]
+fn a_format_1_file_is_upgraded_once() {
+    let (_folder, path) = temp();
+    let mut file = create(&path, false).unwrap();
+    advance(&mut file, 5);
+    drop(file);
+    edit(
+        &path,
+        "DROP TABLE frame; DELETE FROM meta WHERE key = 'theatre'; PRAGMA user_version = 1;",
+    );
+    let version = || -> u32 {
+        let db = rusqlite::Connection::open(&path).unwrap();
+        db.pragma_query_value(None, "user_version", |row| row.get(0))
+            .unwrap()
+    };
+    // Просмотр файл не меняет.
+    SaveFile::open(&path).unwrap().check().unwrap();
+    assert_eq!(version(), 1);
+    for days in [3, 40] {
+        let mut file = SaveFile::open(&path).unwrap();
+        assert_eq!(file.picture(start()).unwrap(), None);
+        advance(&mut file, days);
+        file.check().unwrap();
+    }
+    assert_eq!(version(), 2);
+}
+
 #[test]
 fn full_block_is_written_once() {
     let (_folder, path) = temp();
@@ -428,7 +531,7 @@ fn two_writers_do_not_overwrite_each_other() {
     let mut second = SaveFile::open(&path).unwrap();
     advance(&mut first, 3);
     let date = start().next();
-    second.push_day(&record(date));
+    second.push_day(&record(date)).unwrap();
     let error = second.checkpoint(&Snapshot {
         date,
         sections: &[section(date)],

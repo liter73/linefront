@@ -9,6 +9,7 @@ use lf_core::history::{Metric, SeriesKey};
 use lf_core::id::{Id, SiteId, SpeedId, StateId};
 use lf_core::journal::{CauseLink, CauseRef, CauseRole, EventKind, Journal, Subject};
 use lf_core::phase::Phase;
+use lf_core::picture::{Frame, Picture};
 use lf_spatial::{
     Areas, ControlField, FieldError, Grid, Ground, SiteChange, SiteControl, SpeedMap, areas, fill,
     opening, trace,
@@ -66,6 +67,8 @@ pub struct Space {
     /// Страны, для которых ведутся ряды площадей.
     states: Vec<StateId>,
     field: ControlField,
+    /// Картина поля на конец дня: от неё считается, что изменилось завтра.
+    picture: Picture,
     sites: Vec<Option<SiteControl>>,
     edge_reported: bool,
     areas: Areas,
@@ -148,6 +151,7 @@ impl Space {
             |(id, state): (StateId, &lf_world::State)| (state.role != Role::Closed).then_some(id);
         Self {
             areas: areas(&ground, &field, world.states.len()),
+            picture: field.picture(&ground),
             gains: vec![0.0; patches.len()],
             states: world.states.iter().filter_map(open).collect(),
             grid,
@@ -182,6 +186,11 @@ impl Space {
         self.sites.get(site.index()).copied().flatten()
     }
 
+    /// Поле, округлённое для истории и показа.
+    pub fn picture(&self) -> &Picture {
+        &self.picture
+    }
+
     pub fn areas(&self) -> &Areas {
         &self.areas
     }
@@ -209,13 +218,16 @@ impl Space {
         });
         let gains = (0..self.gains.len())
             .map(|index| key(Subject::Speed(SpeedId::from_index(index)), Metric::Gain));
+        let sites = (0..).map(SiteId).zip(&self.sites);
+        let sites = sites.filter(|(_, control)| control.is_some());
         states
             .chain([key(Subject::World, Metric::Contested)])
             .chain(gains)
+            .chain(sites.map(|(id, _)| key(Subject::Site(id), Metric::Control)))
             .collect()
     }
 
-    /// Площади в тысячных км². Они нужны для показа, точные значения даёт поле.
+    /// Площади в тысячных км² и контроль объектов. Они нужны для показа, точные значения даёт поле.
     pub(crate) fn write_row(&self, row: &mut Vec<i64>) {
         let whole = |km2: f64| (km2 * 1000.0).round() as i64;
         for id in &self.states {
@@ -224,14 +236,21 @@ impl Space {
         }
         row.push(whole(self.areas.contested));
         row.extend(self.gains.iter().map(|gain| whole(*gain)));
+        row.extend(self.sites.iter().flatten().map(|site| {
+            let sure = if site.contested { 1 } else { 2 };
+            match site.holder {
+                Side::Plus => sure,
+                Side::Minus => -sure,
+            }
+        }));
     }
 
-    /// Фаза P55: шаг поля, площади, смена контроля объектов.
+    /// Фаза P55: шаг поля, площади, смена контроля объектов. Возвращает, как изменилась картина.
     pub(crate) fn advance(
         &mut self,
         date: SimDate,
         journal: &mut Journal,
-    ) -> Result<(), SpaceError> {
+    ) -> Result<Frame, SpaceError> {
         let mut speed = SpeedMap::new(&self.grid);
         let active: Vec<bool> = self
             .patches
@@ -284,7 +303,10 @@ impl Space {
                 causes,
             );
         }
-        Ok(())
+        let picture = self.field.picture(&self.ground);
+        let frame = self.picture.changes(&picture);
+        self.picture = picture;
+        Ok(frame)
     }
 
     /// Участки, которые двигали линию у клетки в пользу стороны. Вес равен скорости в метрах за
@@ -369,11 +391,10 @@ impl Layout {
                 continue;
             };
             let rings = projected(&shape.parts);
-            let (side, ease) = match world.states[state].role {
-                Role::Side(side) => (Some(side), 1.0),
-                Role::Access(side) => (Some(side), 0.0),
-                Role::Closed => (None, 0.0),
-            };
+            let role = world.states[state].role;
+            let side = role.side();
+            // По стране, которая только пустила войска, линия не движется.
+            let ease = f64::from(u8::from(matches!(role, Role::Side(_))));
             for cell in fill(&grid, &rings) {
                 if ground.state(cell).is_some_and(|owner| owner != state) {
                     coverage.overlaps += 1;

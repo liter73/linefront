@@ -1,10 +1,11 @@
 //! Мир, который живёт в файле: создание, продолжение, повтор.
 
 use lf_analytics::ExplainError;
+use lf_analytics::front::FrontError;
 use lf_core::date::SimDate;
 use lf_core::id::InputId;
 use lf_sim::scenario::{Files, Scenario, ScenarioError};
-use lf_sim::{InputAction, SECTIONS, SimError, Simulation};
+use lf_sim::{InputAction, SECTIONS, SimError, Simulation, Space};
 use lf_store::{Migrations, NewSave, SaveFile, Snapshot, StoreError};
 use std::path::Path;
 
@@ -21,8 +22,15 @@ pub enum SessionError {
     Store(#[from] StoreError),
     #[error("{0}")]
     Explain(#[from] ExplainError),
+    #[error("{0}")]
+    Front(#[from] FrontError),
     #[error("не удалось прочитать «{path}»: {source}")]
     Read {
+        path: String,
+        source: std::io::Error,
+    },
+    #[error("не удалось записать «{path}»: {source}")]
+    Write {
         path: String,
         source: std::io::Error,
     },
@@ -98,6 +106,7 @@ impl Session {
             series: &sim.series(),
             row: &sim.row(),
             hashes: &sim.hashes(),
+            picture: sim.space().map(Space::picture),
         };
         let file = SaveFile::create(path, &new, replace)?;
         Ok(Self {
@@ -131,7 +140,7 @@ impl Session {
     ) -> Result<(), SessionError> {
         for left in (0..days).rev() {
             let record = self.sim.step()?;
-            self.file.push_day(&record);
+            self.file.push_day(&record)?;
             let block_ends = (record.date.days() + 1).rem_euclid(CHECKPOINT_DAYS) == 0;
             if block_ends || left == 0 {
                 self.save()?;
@@ -154,6 +163,18 @@ impl Session {
         let id = self.sim.queue_input(action)?;
         self.save()?;
         Ok(id)
+    }
+
+    /// Проверяет файл целиком. Возвращает число проверенных контрольных состояний.
+    pub fn check(&self) -> Result<usize, SessionError> {
+        let snapshots = self.file.check()?;
+        let date = self.file.date();
+        // Поле хранится точно, картина округлённо: они записаны отдельно и обязаны сходиться.
+        if self.file.picture(date)?.as_ref() != self.sim.space().map(Space::picture) {
+            let text = format!("карта за {date} не совпадает с полем контроля");
+            return Err(StoreError::Corrupt(text).into());
+        }
+        Ok(snapshots)
     }
 
     /// Считает мир заново по сценарию, seed и действиям игрока и сверяет хеш каждого дня.

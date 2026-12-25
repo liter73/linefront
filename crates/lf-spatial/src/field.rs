@@ -4,10 +4,11 @@
 //! площадь сохраняется точно. Каждый блок читает неизменное состояние и пишет свой новый массив,
 //! так что порядок потоков не влияет на результат.
 
-use crate::threads::for_each;
+use crate::threads::{for_each, map};
 use crate::{Grid, Ground, SpeedMap, UsedSpeed};
 use lf_core::geo::{CellId, MAX_LINE_SPEED, TILE, TILE_CELLS, Theatre};
 use lf_core::id::Id;
+use lf_core::picture::Picture;
 
 /// Полуширина спорной зоны в клетках. Клетка равна километру, поэтому и в км.
 pub(crate) const W: f64 = 3.0;
@@ -368,6 +369,16 @@ impl ControlField {
             let cell = self.cell(place);
             ground.is_open(cell) && self.at(cell).abs() < 0.5
         })
+    }
+
+    /// Картина для истории и показа. Закрытые клетки в ней отмечены.
+    pub fn picture(&self, ground: &Ground) -> Picture {
+        let tiles = map(self.tiles(), |tile| {
+            let values = ground.open_tile(tile).iter().zip(self.tile(tile));
+            let bytes = values.map(|(open, c)| Picture::byte(open.then_some(*c)));
+            bytes.collect::<Vec<u8>>()
+        });
+        Picture::new(self.theatre, tiles.concat())
     }
 
     /// Точное состояние для продолжения расчёта.

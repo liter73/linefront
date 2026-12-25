@@ -10,6 +10,7 @@ use lf_core::id::{CurrencyId, FlowId, GoodId, Id, InputId, PersonClassId};
 use lf_core::journal::{CauseRef, Episode, FlowRef, Journal};
 use lf_core::num::{Amount, NumError};
 use lf_core::phase::Phase;
+use lf_core::picture::Frame;
 use lf_core::rng::RngRoot;
 use serde::{Deserialize, Serialize};
 
@@ -292,7 +293,7 @@ impl Simulation {
             return Err(SimError::Stopped);
         }
         let date = self.core.date.next();
-        self.run_phases(date).map_err(|source| {
+        let frame = self.run_phases(date).map_err(|source| {
             self.stopped = true;
             SimError::Day { date, source }
         })?;
@@ -304,10 +305,12 @@ impl Simulation {
             events,
             closed,
             row: self.row(),
+            frame,
         })
     }
 
-    fn run_phases(&mut self, date: SimDate) -> Result<(), DayError> {
+    /// Возвращает, как за день изменилась картина поля контроля.
+    fn run_phases(&mut self, date: SimDate) -> Result<Option<Frame>, DayError> {
         let rng = RngRoot::new(self.core.seed);
 
         let headcount = self.headcount()?;
@@ -348,9 +351,10 @@ impl Simulation {
             self.money.settle(phase, &mut ctx)?;
             self.people.settle(phase, &mut ctx)?;
         }
-        if let Some(space) = &mut self.space {
-            space.advance(date, &mut self.core.journal)?;
-        }
+        let frame = match &mut self.space {
+            Some(space) => Some(space.advance(date, &mut self.core.journal)?),
+            None => None,
+        };
 
         self.goods.close_day(date, &mut self.core.journal);
         self.money.close_day(date, &mut self.core.journal);
@@ -358,7 +362,7 @@ impl Simulation {
         self.goods.book.verify()?;
         self.money.book.verify()?;
         self.people.book.verify()?;
-        Ok(())
+        Ok(frame)
     }
 
     fn headcount(&self) -> Result<Vec<i64>, BookError> {

@@ -4,6 +4,7 @@
 //! состояния, записывается одной транзакцией, поэтому прерванный запуск не портит файл.
 
 mod file;
+mod frames;
 mod migrate;
 mod series;
 
@@ -39,6 +40,8 @@ pub enum StoreError {
     },
     #[error("файл изменила другая программа: в нём {found}, а ожидалось {expected}")]
     ChangedOutside { found: SimDate, expected: SimDate },
+    #[error("карта за {0} не от этого мира")]
+    WrongMap(SimDate),
     #[error("ошибка базы данных: {0}")]
     Sqlite(rusqlite::Error),
     #[error("{0}")]

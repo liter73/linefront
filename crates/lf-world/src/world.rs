@@ -5,8 +5,6 @@ use lf_core::id::{Id, LinkId, SiteId, SpeedId, StateId, Table};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
-/// Больше блоков не нужно ни одному театру, а память на поле растёт вместе с ними.
-const MAX_TILES: usize = 4096;
 /// Радиус участка давления в километрах.
 const MAX_RADIUS: f64 = 1000.0;
 
@@ -19,6 +17,16 @@ pub enum Role {
     Access(Side),
     /// Линия сюда не заходит.
     Closed,
+}
+
+impl Role {
+    /// За какую сторону считается земля страны.
+    pub fn side(self) -> Option<Side> {
+        match self {
+            Self::Side(side) | Self::Access(side) => Some(side),
+            Self::Closed => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -110,9 +118,10 @@ impl World {
         let Theatre {
             tiles_x, tiles_y, ..
         } = self.theatre;
-        if tiles_x == 0 || tiles_y == 0 || self.theatre.tiles() > MAX_TILES {
+        if !self.theatre.fits() {
             return Err(format!(
-                "карта {tiles_x}×{tiles_y} блоков, а нужно от 1 до {MAX_TILES} блоков всего"
+                "карта {tiles_x}×{tiles_y} блоков, а нужно от 1 до {} блоков всего",
+                Theatre::MAX_TILES
             ));
         }
         if !(self.river_ease > 0.0 && self.river_ease <= 1.0) {

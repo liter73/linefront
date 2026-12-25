@@ -113,6 +113,14 @@ pub struct Theatre {
 }
 
 impl Theatre {
+    /// Больше блоков не нужно ни одному театру, а память на поле растёт вместе с ними.
+    pub const MAX_TILES: usize = 4096;
+
+    /// Карта не пустая и не больше допустимой.
+    pub fn fits(self) -> bool {
+        (1..=Self::MAX_TILES).contains(&self.tiles())
+    }
+
     pub fn tiles(self) -> usize {
         usize::from(self.tiles_x) * usize::from(self.tiles_y)
     }

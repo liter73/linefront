@@ -1,6 +1,7 @@
 use clap::error::{ContextKind, ErrorKind};
 use clap::{ArgAction, Parser, Subcommand};
-use lf_cli::render;
+use lf_analytics::front;
+use lf_cli::render::{self, LIST};
 use lf_cli::session::{Session, SessionError, read_scenario_folder};
 use lf_core::book::{AccountKind, Asset, BookKind};
 use lf_core::date::SimDate;
@@ -8,14 +9,11 @@ use lf_core::history::{Hash, combined_hash};
 use lf_core::id::Id;
 use lf_core::journal::{EpisodeKind, FlowRef, HoldingRef};
 use lf_core::num::{Amount, Money, People, Qty, format_scaled};
-use lf_sim::InputAction;
 use lf_sim::scenario::{BookSetup, Confidence, Scenario, closest};
+use lf_sim::{InputAction, Space};
 use std::io::IsTerminal;
 use std::path::PathBuf;
 use std::process::ExitCode;
-
-/// Сколько строк списка показывать, прежде чем сократить его.
-const LIST: usize = 20;
 
 const TEMPLATE: &str = "{about}\n\nИспользование: {usage}\n\n{all-args}";
 
@@ -23,7 +21,7 @@ const TEMPLATE: &str = "{about}\n\nИспользование: {usage}\n\n{all-a
 #[command(
     name = "linefront",
     version,
-    about = "Автономный военно-экономический симулятор. Этап 1: ядро",
+    about = "Автономный военно-экономический симулятор. Этап 2: карта и линия фронта",
     help_template = TEMPLATE,
     subcommand_help_heading = "Команды",
     subcommand_value_name = "КОМАНДА",
@@ -94,6 +92,22 @@ enum Command {
         /// Последний день периода, по умолчанию текущий
         #[arg(long, value_name = "ГГГГ-ММ-ДД", value_parser = SimDate::parse)]
         to: Option<SimDate>,
+    },
+    /// Показать линию фронта на любую прошедшую дату
+    #[command(help_template = TEMPLATE, next_help_heading = "Параметры")]
+    Front {
+        /// Файл мира
+        #[arg(value_name = "ФАЙЛ")]
+        file: PathBuf,
+        /// День, по умолчанию текущий
+        #[arg(long, value_name = "ГГГГ-ММ-ДД", value_parser = SimDate::parse)]
+        date: Option<SimDate>,
+        /// Объяснить, что изменилось с этого дня
+        #[arg(long, value_name = "ГГГГ-ММ-ДД", value_parser = SimDate::parse)]
+        since: Option<SimDate>,
+        /// Записать линию и края спорной зоны в файл GeoJSON
+        #[arg(long, value_name = "ФАЙЛ")]
+        geojson: Option<PathBuf>,
     },
     /// Изменить норму потока с будущей даты. Временная замена решений институтов
     #[command(help_template = TEMPLATE, next_help_heading = "Параметры")]
@@ -185,8 +199,12 @@ fn execute(command: Command) -> Result<(), SessionError> {
                 session.sim.date(),
                 out.display()
             );
-            let coverage = session.sim.space().map(lf_sim::Space::coverage);
+            let coverage = session.sim.space().map(Space::coverage);
             if let Some(text) = coverage.and_then(render::coverage_text) {
+                println!("{text}");
+            }
+            let world = session.scenario.world.as_ref();
+            if let Some(text) = world.and_then(render::stillness_text) {
                 println!("{text}");
             }
         }
@@ -227,6 +245,30 @@ fn execute(command: Command) -> Result<(), SessionError> {
             let text = render::explanation(&session.scenario, session.sim.inputs(), &found);
             print!("{text}");
         }
+        Command::Front {
+            file,
+            date,
+            since,
+            geojson,
+        } => {
+            let session = Session::open(&file)?;
+            let Session { file, scenario, .. } = &session;
+            let date = date.unwrap_or(file.date());
+            let view = front::look(file, scenario, date)?;
+            let change = since.map(|since| front::change(file, scenario, since, date));
+            print!(
+                "{}",
+                render::front(scenario, &view, change.transpose()?.as_ref())
+            );
+            if let Some(path) = geojson {
+                let text = render::front_geojson(scenario, &view);
+                std::fs::write(&path, text).map_err(|source| SessionError::Write {
+                    path: path.display().to_string(),
+                    source,
+                })?;
+                println!("\nЛиния записана: {}", path.display());
+            }
+        }
         Command::Input {
             file,
             flow,
@@ -247,7 +289,7 @@ fn execute(command: Command) -> Result<(), SessionError> {
         }
         Command::Verify { file, replay } => {
             let session = Session::open(&file)?;
-            let snapshots = session.file.check()?;
+            let snapshots = session.check()?;
             println!("Файл цел, проверено контрольных состояний: {snapshots}");
             if replay {
                 let report = session.replay()?;
@@ -409,10 +451,20 @@ fn inspect(session: &Session) {
             .collect();
         print_list(&inputs);
     }
-    println!(
-        "\nСейчас мир состоит только из счетов и потоков. География, войска и предприятия \
-         появятся на следующих этапах."
-    );
+    match &scenario.world {
+        Some(world) => println!(
+            "\nКарта: {} × {} км, стран: {}, объектов: {}. Где проходит линия фронта, покажет \
+             команда front.\nВойск и предприятий ещё нет, они появятся на следующих этапах.",
+            world.theatre.width(),
+            world.theatre.height(),
+            world.states.len(),
+            world.sites.len()
+        ),
+        None => println!(
+            "\nВ этом мире только счета и потоки, карты в нём нет. Войск и предприятий ещё нет, \
+             они появятся на следующих этапах."
+        ),
+    }
 }
 
 fn balances<A: Asset>(

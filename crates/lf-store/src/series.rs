@@ -81,6 +81,13 @@ impl OpenBlock {
     }
 }
 
+/// Значения всех рядов группы за один день блока, считая с нуля.
+pub fn read_day(packed: &[u8], days: i32, day: i32) -> Result<Vec<i64>, StoreError> {
+    let day = usize::try_from(day).map_err(|_| damaged())?;
+    let mut rows = decode(&unpack(packed)?, days)?.into_iter();
+    rows.nth(day).ok_or_else(damaged)
+}
+
 /// Значения одного ряда по дням блока.
 pub fn read_series(packed: &[u8], days: i32, offset: usize) -> Result<Vec<i64>, StoreError> {
     decode(&unpack(packed)?, days)?

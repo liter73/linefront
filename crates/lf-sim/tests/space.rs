@@ -274,6 +274,49 @@ fn rows_follow_the_declared_series() {
     assert_eq!(read(Subject::State(StateId(3)), Metric::AreaPlus), None);
 }
 
+/// Состояние объекта в ряду: знак показывает владельца, 1 — спорный, 2 — уверенный контроль.
+#[test]
+fn control_of_sites_is_a_series() {
+    let mut sim = two_banks();
+    let keys = sim.series();
+    let days = run(&mut sim, "2000-06-30");
+    let history = |site: SiteId| -> Vec<i64> {
+        let key = SeriesKey {
+            subject: Subject::Site(site),
+            metric: Metric::Control,
+        };
+        let index = keys.iter().position(|found| *found == key).unwrap();
+        let mut values: Vec<i64> = days.iter().map(|record| record.row[index]).collect();
+        values.dedup();
+        values
+    };
+    assert_eq!(history(BRIDGE), [-2, -1, 2]);
+    assert_eq!(history(COAST), [-2]);
+    assert_eq!(history(SiteId(0)), [2]);
+}
+
+#[test]
+fn frames_rebuild_the_field() {
+    let mut sim = two_banks();
+    let mut picture = sim.space().unwrap().picture().clone();
+    let mut changed = 0;
+    for record in run(&mut sim, "2000-03-15") {
+        let frame = record.frame.unwrap();
+        changed += usize::from(!frame.tiles.is_empty());
+        assert!(picture.apply(&frame));
+    }
+    assert!(changed > 60, "картина менялась {changed} дней");
+    let space = sim.space().unwrap();
+    for index in 0..space.grid().cells() {
+        let cell = CellId::from_index(index);
+        let rounded = space.value(cell).map(|c| (c * 127.0).round() / 127.0);
+        assert_eq!(picture.at(cell), rounded, "клетка {index}");
+    }
+
+    let mut plain = world(&scenario_files("core-ledger"));
+    assert_eq!(plain.step().unwrap().frame, None);
+}
+
 #[test]
 fn no_speed_no_motion() {
     let mut sim = with_speeds("");

@@ -1,16 +1,22 @@
-use lf_analytics::{CauseNode, Node, explain};
+use lf_analytics::{CauseNode, Node, explain, front};
 use lf_cli::session::{Session, read_scenario_folder};
 use lf_core::book::BookKind;
 use lf_core::date::SimDate;
 use lf_core::history::SeriesKey;
+use lf_core::id::Id;
 use lf_core::journal::{EventKind, HoldingRef};
 use lf_sim::scenario::Files;
 use lf_sim::{InputAction, Simulation};
+use lf_spatial::{Line, contour};
 use std::path::{Path, PathBuf};
 
+fn scenario(name: &str) -> Files {
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/scenarios");
+    read_scenario_folder(&folder.join(name)).unwrap()
+}
+
 fn sample() -> Files {
-    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/scenarios/core-ledger");
-    read_scenario_folder(&folder).unwrap()
+    scenario("core-ledger")
 }
 
 fn temp() -> (tempfile::TempDir, PathBuf) {
@@ -289,6 +295,113 @@ fn world_without_series_still_runs() {
     session.advance(0, |_| {}).unwrap();
     session.advance(1, |_| {}).unwrap();
     assert_eq!(session.replay().unwrap().mismatch, None);
+}
+
+#[test]
+fn any_day_can_be_seen() {
+    let (_folder, path) = temp();
+    let start = Session::create(&path, &scenario("two-banks"), 1, false).unwrap();
+    let mut expected = vec![start.sim.space().unwrap().picture().clone()];
+    drop(start);
+    // Файл закрывается и открывается посреди блока истории.
+    for days in [20, 17, 38] {
+        let mut session = Session::open(&path).unwrap();
+        for _ in 0..days {
+            session.advance(1, |_| {}).unwrap();
+            expected.push(session.sim.space().unwrap().picture().clone());
+        }
+    }
+    let session = Session::open(&path).unwrap();
+    for (picture, date) in expected.iter().zip(session.scenario.start.days()..) {
+        let date = SimDate::from_days(date);
+        assert_eq!(
+            session.file.picture(date).unwrap().as_ref(),
+            Some(picture),
+            "{date}"
+        );
+    }
+    session.check().unwrap();
+    assert_eq!(session.replay().unwrap().mismatch, None);
+
+    // Вместо последнего дня записан первый. Сама по себе такая карта цела, но полю не отвечает.
+    let last = session.file.date();
+    drop(session);
+    let sql = format!(
+        "UPDATE frame SET (full, data, hash) =
+             (SELECT full, data, hash FROM frame ORDER BY day LIMIT 1) WHERE day = {}",
+        last.days()
+    );
+    let db = rusqlite::Connection::open(&path).unwrap();
+    assert_eq!(db.execute(&sql, []).unwrap(), 1);
+    let session = Session::open(&path).unwrap();
+    session.file.check().unwrap();
+    let error = session.check().unwrap_err().to_string();
+    assert!(error.contains(&last.to_string()), "{error}");
+}
+
+/// То, что показано из файла, обязано совпасть с тем, что посчитал мир.
+#[test]
+fn the_front_in_the_file_is_the_front_of_the_world() {
+    let (_folder, path) = temp();
+    let mut session = Session::create(&path, &scenario("two-banks"), 1, false).unwrap();
+    let mut plus = Vec::new();
+    for days in [0, 40, 60] {
+        session.advance(days, |_| {}).unwrap();
+        let space = session.sim.space().unwrap();
+        let view = front::look(&session.file, &session.scenario, session.file.date()).unwrap();
+        for (state, area) in &view.areas {
+            let exact = space.areas().by_state[state.index()];
+            assert!((area.plus - exact.plus).abs() < 1e-3, "{state:?}");
+            assert!((area.minus - exact.minus).abs() < 1e-3, "{state:?}");
+        }
+        // Закрытая страна в площадях не участвует.
+        assert_eq!(view.areas.len(), 3);
+        assert!((view.contested - space.areas().contested).abs() < 1e-3);
+        for (site, control) in &view.sites {
+            let exact = space.control(*site).unwrap();
+            assert_eq!(
+                (control.holder, control.contested),
+                (exact.holder, exact.contested)
+            );
+        }
+        assert_eq!(view.sites.len(), 8);
+        let exact = contour(space.grid(), |cell| space.value(cell), 0.0);
+        let exact: f64 = exact.iter().map(Line::length_km).sum();
+        assert!((view.length_km() - exact).abs() < exact * 0.01);
+        plus.push(space.areas().weighted_plus);
+    }
+
+    let (from, to) = (day("2000-02-10"), day("2000-04-10"));
+    let change = front::change(&session.file, &session.scenario, from, to).unwrap();
+    let gained: f64 = change.gains.iter().map(|(_, km2)| km2).sum();
+    assert!((gained - (plus[2] - plus[1])).abs() < 0.1);
+    assert_eq!(
+        change.gains.len(),
+        2,
+        "третий участок ещё не начал действовать"
+    );
+    assert!(change.gains[0].1.abs() >= change.gains[1].1.abs());
+    assert!(
+        change
+            .events
+            .iter()
+            .all(|event| event.date > from && event.date <= to)
+    );
+    assert!(!change.events.is_empty());
+
+    let error = |date: &str| {
+        let found = front::look(&session.file, &session.scenario, day(date));
+        found.unwrap_err().to_string()
+    };
+    assert!(error("2000-04-11").contains("по 2000-04-10"));
+    assert!(error("1999-12-31").contains("с 2000-01-01"));
+    let backwards = front::change(&session.file, &session.scenario, to, from).unwrap_err();
+    assert!(backwards.to_string().contains("раньше"), "{backwards}");
+
+    let (_other, path) = temp();
+    let plain = Session::create(&path, &sample(), 1, false).unwrap();
+    let error = front::look(&plain.file, &plain.scenario, plain.file.date()).unwrap_err();
+    assert!(error.to_string().contains("нет карты"), "{error}");
 }
 
 /// Файл создан программой этапа 1 командами `new --seed 7` и `run --days 100`.
