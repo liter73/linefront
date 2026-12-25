@@ -1,0 +1,13 @@
+[package]
+name = "lf-spatial"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+lf-core.workspace = true
+libm.workspace = true
+
+[lints]
+workspace = true
