@@ -4,6 +4,7 @@
 //! следующие — разностями, затем всё сжимается zstd. Неизменный ряд почти не занимает места.
 
 use crate::StoreError;
+use rayon::prelude::*;
 
 pub const BLOCK_DAYS: i32 = 30;
 pub const GROUP: usize = 256;
@@ -72,12 +73,19 @@ impl OpenBlock {
 
     /// Сжатые группы. Контрольная сумма внутри каждой не даёт принять искажённые числа за верные.
     pub fn packed(&self) -> Result<Vec<Vec<u8>>, StoreError> {
-        let mut compressor = zstd::bulk::Compressor::new(LEVEL)?;
-        compressor.include_checksum(true)?;
-        self.groups
-            .iter()
-            .map(|bytes| Ok(compressor.compress(bytes)?))
-            .collect()
+        let compressor = || {
+            let mut compressor = zstd::bulk::Compressor::new(LEVEL)?;
+            compressor.include_checksum(true)?;
+            Ok::<_, std::io::Error>(compressor)
+        };
+        let pack = |compressor: &mut Result<zstd::bulk::Compressor<'_>, std::io::Error>,
+                    bytes: &Vec<u8>| {
+            match compressor {
+                Ok(compressor) => Ok(compressor.compress(bytes)?),
+                Err(error) => Err(StoreError::Io(error.kind().into())),
+            }
+        };
+        self.groups.par_iter().map_init(compressor, pack).collect()
     }
 }
 

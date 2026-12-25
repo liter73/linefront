@@ -9,6 +9,7 @@ publish.workspace = true
 blake3.workspace = true
 lf-core.workspace = true
 postcard.workspace = true
+rayon.workspace = true
 rusqlite.workspace = true
 serde.workspace = true
 thiserror.workspace = true

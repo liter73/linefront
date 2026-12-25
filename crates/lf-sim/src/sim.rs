@@ -219,9 +219,9 @@ impl Simulation {
         [
             (CORE, postcard::to_allocvec(&self.core).expect(error)),
             (INPUTS, postcard::to_allocvec(&self.inputs).expect(error)),
-            (GOODS, self.goods.encode(Vec::new())),
-            (MONEY, self.money.encode(Vec::new())),
-            (PEOPLE, self.people.encode(Vec::new())),
+            (GOODS, self.goods.encode()),
+            (MONEY, self.money.encode()),
+            (PEOPLE, self.people.encode()),
         ]
         .into_iter()
         .chain(space)
@@ -299,12 +299,13 @@ impl Simulation {
         })?;
         self.core.date = date;
         let (events, closed) = self.core.journal.drain();
+        let (hashes, row) = rayon::join(|| self.hashes(), || self.row());
         Ok(DayRecord {
             date,
-            hashes: self.hashes(),
+            hashes,
             events,
             closed,
-            row: self.row(),
+            row,
             frame,
         })
     }

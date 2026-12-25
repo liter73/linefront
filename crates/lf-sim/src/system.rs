@@ -2,7 +2,9 @@
 
 use crate::flow::{FlowDef, phase_of};
 use crate::scenario::BookSetup;
-use lf_core::book::{AccountKind, Asset, Book, BookError, BookKind, BookState, PostCtx, Posting};
+use lf_core::book::{
+    AccountKind, Asset, Book, BookError, BookKind, BookState, PostCtx, Posting, PostingKind,
+};
 use lf_core::date::SimDate;
 use lf_core::history::{Metric, SeriesKey};
 use lf_core::id::{EventId, FlowId, Id, Table};
@@ -11,9 +13,11 @@ use lf_core::journal::{
 };
 use lf_core::num::{Amount, Carry, NumError, allocate};
 use lf_core::phase::{Module, Phase};
-use lf_core::rng::{Family, RngRoot};
+use lf_core::rng::RngRoot;
+use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 /// Изменяемое состояние потока.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -31,25 +35,32 @@ pub(crate) struct FlowState {
     boosted: Option<(EventId, i64)>,
 }
 
-#[derive(Serialize)]
-#[serde(bound = "")]
-struct StateRef<'a, A: Asset> {
-    book: &'a BookState<A>,
-    flows: &'a [FlowState],
-}
-
+/// Раздел состояния книги. Пишет его `System::encode`.
 #[derive(Deserialize)]
 #[serde(bound = "")]
-struct StateOwned<A: Asset> {
+struct State<A: Asset> {
     book: BookState<A>,
     flows: Vec<FlowState>,
+}
+
+/// Откуда и куда идёт поток: то, что нужно каждый день, без названий.
+#[derive(Debug, Clone, Copy)]
+struct Route<A: Asset> {
+    id: FlowId,
+    kind: PostingKind,
+    from: A::Account,
+    to: Option<A::Account>,
+    asset: A,
+    priority: u8,
+    /// Источник внутри мира, и взять можно только то, что на нём есть.
+    limited: bool,
 }
 
 /// Неизменяемые указатели, которые строятся из сценария.
 #[derive(Debug, Clone)]
 struct Index<A: Asset> {
     /// Потоки каждой фазы, упорядоченные по источнику, активу, приоритету и номеру.
-    by_phase: BTreeMap<Phase, Vec<FlowId>>,
+    by_phase: BTreeMap<Phase, Arc<[Route<A>]>>,
     inflows: BTreeMap<(A::Account, A), Vec<FlowId>>,
     outflows: BTreeMap<(A::Account, A), Vec<FlowId>>,
     /// В какой день какие потоки начинаются или заканчиваются.
@@ -76,6 +87,23 @@ pub(crate) struct DayCtx<'a> {
     pub headcount: &'a [i64],
 }
 
+/// Сколько потоков считает одна нить за раз.
+const PART: usize = 1024;
+
+/// План одного потока на день без случайного отклонения.
+fn base_plan<A: Asset>(
+    def: &FlowDef<A>,
+    state: &mut FlowState,
+    date: SimDate,
+    headcount: &[i64],
+) -> Result<i64, NumError> {
+    if !state.running || state.amount == 0 {
+        return Ok(0);
+    }
+    let carry = &mut state.carry;
+    def.per.planned(state.amount, date, headcount, carry)
+}
+
 impl<A: Asset> System<A> {
     pub fn new(setup: &BookSetup<A>, start: SimDate) -> Result<Self, BookError> {
         let flows = setup
@@ -94,7 +122,7 @@ impl<A: Asset> System<A> {
     }
 
     pub fn restore(setup: &BookSetup<A>, bytes: &[u8]) -> Result<Self, String> {
-        let state: StateOwned<A> = postcard::from_bytes(bytes).map_err(|e| e.to_string())?;
+        let state: State<A> = postcard::from_bytes(bytes).map_err(|e| e.to_string())?;
         if state.flows.len() != setup.flows.len() {
             return Err("число потоков не совпадает со сценарием".to_owned());
         }
@@ -104,6 +132,7 @@ impl<A: Asset> System<A> {
 
     fn assemble(setup: &BookSetup<A>, book: Book<A>, flows: Vec<FlowState>) -> Self {
         let defs = setup.flows.clone();
+        let mut by_phase: BTreeMap<Phase, Vec<Route<A>>> = BTreeMap::new();
         let mut index = Index {
             by_phase: BTreeMap::new(),
             inflows: BTreeMap::new(),
@@ -112,12 +141,15 @@ impl<A: Asset> System<A> {
             holdings: Vec::new(),
         };
         for (id, def) in defs.iter() {
-            let phase = phase_of(def.kind);
-            index
-                .by_phase
-                .entry(phase)
-                .or_insert_with(Vec::new)
-                .push(id);
+            by_phase.entry(phase_of(def.kind)).or_default().push(Route {
+                id,
+                kind: def.kind,
+                from: def.from,
+                to: def.to,
+                asset: def.asset,
+                priority: def.priority,
+                limited: setup.accounts[def.from].kind == AccountKind::Internal,
+            });
             let source = (def.from, def.asset);
             index
                 .outflows
@@ -136,11 +168,9 @@ impl<A: Asset> System<A> {
                 index.schedule.entry(day).or_insert_with(Vec::new).push(id);
             }
         }
-        for ids in index.by_phase.values_mut() {
-            ids.sort_by_key(|id| {
-                let def = &defs[*id];
-                (def.from, def.asset, def.priority, *id)
-            });
+        for (phase, mut routes) in by_phase {
+            routes.sort_by_key(|route| (route.from, route.asset, route.priority, route.id));
+            index.by_phase.insert(phase, routes.into());
         }
         index.holdings = setup
             .opening
@@ -164,12 +194,15 @@ impl<A: Asset> System<A> {
     }
 
     /// Двоичный вид состояния. Одинаковые состояния дают одинаковые байты.
-    pub fn encode(&self, buffer: Vec<u8>) -> Vec<u8> {
-        let state = StateRef {
-            book: self.book.state(),
-            flows: &self.flows,
-        };
-        postcard::to_extend(&state, buffer).expect("состояние всегда можно записать")
+    pub fn encode(&self) -> Vec<u8> {
+        let error = "состояние всегда можно записать";
+        // Запись структуры в postcard равна записям её полей подряд, см. `State`.
+        let (mut book, flows) = rayon::join(
+            || postcard::to_allocvec(self.book.state()).expect(error),
+            || postcard::to_allocvec(&self.flows).expect(error),
+        );
+        book.extend(flows);
+        book
     }
 
     fn subject(id: FlowId) -> Subject {
@@ -319,22 +352,49 @@ impl<A: Asset> System<A> {
         }
     }
 
-    fn plan(&mut self, id: FlowId, ctx: &DayCtx<'_>, jitter: &Family) -> Result<i64, NumError> {
-        let def = &self.defs[id];
-        let state = &mut self.flows[id.index()];
-        if !state.running || state.amount == 0 {
-            return Ok(0);
+    /// Планы всех потоков фазы.
+    ///
+    /// План зависит только от самого потока, поэтому части списка считаются одновременно, а итог
+    /// от числа нитей процессора не зависит.
+    fn plan(&mut self, phase: Phase, ctx: &DayCtx<'_>) -> Result<(), BookError> {
+        let system = match A::BOOK {
+            BookKind::Goods => "flow.goods",
+            BookKind::Money => "flow.money",
+            BookKind::People => "flow.people",
+        };
+        let jitter = ctx.rng.family(system, ctx.date, "jitter");
+        let (date, headcount) = (ctx.date, ctx.headcount);
+        let parts = self.defs.rows().par_chunks(PART);
+        let parts = parts.zip(self.flows.par_chunks_mut(PART));
+        let parts = parts.zip(self.planned.par_chunks_mut(PART)).enumerate();
+        let errors = parts.map(|(part, ((defs, states), planned))| {
+            let rows = defs.iter().zip(states).zip(planned);
+            for (row, ((def, state), planned)) in rows.enumerate() {
+                if phase_of(def.kind) != phase {
+                    continue;
+                }
+                let failed = |source| (def, source);
+                let base = base_plan(def, state, date, headcount).map_err(failed)?;
+                *planned = if def.jitter == 0 || base == 0 {
+                    base
+                } else {
+                    let limit = i64::from(def.jitter);
+                    let shift = jitter.between((part * PART + row) as u64, -limit, limit);
+                    let shifted = i128::from(base) * i128::from(1000 + shift) / 1000;
+                    i64::try_from(shifted).map_err(|_| failed(NumError::Overflow))?
+                };
+            }
+            Ok(())
+        });
+        let errors: Vec<Result<(), (&FlowDef<A>, NumError)>> = errors.collect();
+        for part in errors {
+            part.map_err(|(def, source)| BookError::Number {
+                book: A::BOOK,
+                account: def.key.clone(),
+                source,
+            })?;
         }
-        let base = def
-            .per
-            .planned(state.amount, ctx.date, ctx.headcount, &mut state.carry)?;
-        if def.jitter == 0 || base == 0 {
-            return Ok(base);
-        }
-        let limit = i64::from(def.jitter);
-        let shift = jitter.stream(u64::from(id.0)).between(-limit, limit);
-        let planned = i128::from(base) * i128::from(1000 + shift) / 1000;
-        i64::try_from(planned).map_err(|_| NumError::Overflow)
+        Ok(())
     }
 
     /// Исполняет потоки одной фазы.
@@ -342,39 +402,22 @@ impl<A: Asset> System<A> {
     /// Доступное количество считается по остаткам на начало фазы, поэтому полученное в этой же
     /// фазе не раздаётся дальше, а порядок обхода не влияет на результат.
     pub fn settle(&mut self, phase: Phase, ctx: &mut DayCtx<'_>) -> Result<(), BookError> {
-        let Some(ids) = self.index.by_phase.get(&phase).cloned() else {
+        let Some(routes) = self.index.by_phase.get(&phase).cloned() else {
             return Ok(());
         };
-        let system = match A::BOOK {
-            BookKind::Goods => "flow.goods",
-            BookKind::Money => "flow.money",
-            BookKind::People => "flow.people",
-        };
-        let jitter = ctx.rng.family(system, ctx.date, "jitter");
-        for id in &ids {
-            let planned = self
-                .plan(*id, ctx, &jitter)
-                .map_err(|source| BookError::Number {
-                    book: A::BOOK,
-                    account: self.defs[*id].key.clone(),
-                    source,
-                })?;
-            self.planned[id.index()] = planned;
-        }
-        let source = |id: &FlowId| (self.defs[*id].from, self.defs[*id].asset);
-        let groups: Vec<&[FlowId]> = ids.chunk_by(|a, b| source(a) == source(b)).collect();
-        for group in &groups {
+        self.plan(phase, ctx)?;
+        let groups = || routes.chunk_by(|a, b| (a.from, a.asset) == (b.from, b.asset));
+        for group in groups() {
             self.grant(group)?;
         }
-        for id in &ids {
-            let def = &self.defs[*id];
-            let amount = self.done[id.index()];
+        for route in routes.iter() {
+            let amount = self.done[route.id.index()];
             if amount > 0 {
                 let posting = Posting {
-                    kind: def.kind,
-                    from: def.from,
-                    to: def.to,
-                    asset: def.asset,
+                    kind: route.kind,
+                    from: route.from,
+                    to: route.to,
+                    asset: route.asset,
                     amount: A::Amount::from_raw(amount),
                 };
                 let who = PostCtx {
@@ -384,60 +427,67 @@ impl<A: Asset> System<A> {
                 self.book.post(who, &posting)?;
             }
         }
-        for group in &groups {
+        for group in groups() {
             self.record_shortfalls(group, ctx);
         }
         Ok(())
     }
 
     /// Делит остаток источника между потоками: сначала по приоритету, внутри него по плану.
-    fn grant(&mut self, group: &[FlowId]) -> Result<(), BookError> {
-        let first = &self.defs[group[0]];
-        let (from, asset) = (first.from, first.asset);
-        if self.book.accounts()[from].kind == AccountKind::Boundary {
-            for id in group {
-                self.done[id.index()] = self.planned[id.index()];
+    fn grant(&mut self, group: &[Route<A>]) -> Result<(), BookError> {
+        let Route { from, asset, .. } = group[0];
+        if !group[0].limited {
+            for route in group {
+                self.done[route.id.index()] = self.planned[route.id.index()];
             }
             return Ok(());
         }
         let mut left = self.book.balance(from, asset).raw();
-        for class in group.chunk_by(|a, b| self.defs[*a].priority == self.defs[*b].priority) {
-            let wanted: Vec<i64> = class.iter().map(|id| self.planned[id.index()]).collect();
-            let total: i128 = wanted.iter().map(|w| i128::from(*w)).sum();
-            let shares = if total <= i128::from(left) {
-                wanted
-            } else {
-                allocate(left, &wanted).map_err(|source| BookError::Number {
-                    book: A::BOOK,
-                    account: self.book.accounts()[from].key.clone(),
-                    source,
-                })?
-            };
-            for (id, share) in class.iter().zip(shares) {
-                self.done[id.index()] = share;
+        for class in group.chunk_by(|a, b| a.priority == b.priority) {
+            let wanted = class.iter().map(|route| self.planned[route.id.index()]);
+            let total: i128 = wanted.clone().map(i128::from).sum();
+            if total <= i128::from(left) {
+                for route in class {
+                    let share = self.planned[route.id.index()];
+                    self.done[route.id.index()] = share;
+                    left -= share;
+                }
+                continue;
+            }
+            let shares = allocate(left, &wanted.collect::<Vec<_>>());
+            let shares = shares.map_err(|source| BookError::Number {
+                book: A::BOOK,
+                account: self.book.accounts()[from].key.clone(),
+                source,
+            })?;
+            for (route, share) in class.iter().zip(shares) {
+                self.done[route.id.index()] = share;
                 left -= share;
             }
         }
         Ok(())
     }
 
-    fn record_shortfalls(&mut self, group: &[FlowId], ctx: &mut DayCtx<'_>) {
+    fn record_shortfalls(&mut self, group: &[Route<A>], ctx: &mut DayCtx<'_>) {
         let missing =
             |system: &Self, id: FlowId| system.planned[id.index()] - system.done[id.index()];
-        let total: i128 = group.iter().map(|id| i128::from(missing(self, *id))).sum();
+        let all = group
+            .iter()
+            .map(|route| i128::from(missing(self, route.id)));
+        let total: i128 = all.sum();
         let deficit = (total > 0).then(|| {
-            let def = &self.defs[group[0]];
+            let Route { from, asset, .. } = group[0];
             let amount = i64::try_from(total).unwrap_or(i64::MAX);
-            let causes = self.deficit_causes(def.from, def.asset, amount, ctx.journal);
+            let causes = self.deficit_causes(from, asset, amount, ctx.journal);
             ctx.journal.report(
                 EpisodeKind::AccountDeficit,
-                Self::holding(def.from, def.asset),
+                Self::holding(from, asset),
                 ctx.date,
                 amount,
                 &causes,
             )
         });
-        for id in group {
+        for Route { id, .. } in group {
             // День без плана ничего не говорит о потоке: открытый эпизод остаётся открытым.
             if self.planned[id.index()] == 0 {
                 continue;

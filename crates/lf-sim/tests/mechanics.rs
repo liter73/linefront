@@ -2,10 +2,11 @@ mod common;
 
 use common::{add, add_people, day, flow, goods};
 use lf_core::book::{BookKind, PostingKind};
-use lf_core::history::DayRecord;
+use lf_core::history::{DayRecord, Metric, SeriesKey};
 use lf_core::id::{FlowId, Id, PersonClassId};
 use lf_core::journal::{CauseRef, EpisodeKind, Event, EventKind, FlowRef, HoldingRef, Subject};
 use lf_core::num::{Amount, People};
+use lf_core::rng::RngRoot;
 use lf_sim::flow::{FlowDef, Per};
 use lf_sim::{InputAction, SimError, Simulation};
 
@@ -334,6 +335,45 @@ fn jitter_stays_in_range_and_depends_on_seed() {
     assert!(one.iter().any(|v| *v < 9_500) && one.iter().any(|v| *v > 10_500));
     assert_eq!(one, daily(1));
     assert_ne!(one, daily(2));
+}
+
+/// Планы считаются частями в несколько нитей. Поток обязан получить своё число, в какую бы часть
+/// он ни попал, а мир обязан быть одинаковым при любом числе нитей.
+#[test]
+fn threads_do_not_matter() {
+    let mut scenario = goods("2000-01-01", &[(1, 1_000_000_000)]);
+    let count = 3000;
+    for index in 0..count {
+        add(
+            &mut scenario,
+            FlowDef {
+                jitter: 200,
+                ..flow(1, (index % 2 == 0).then_some(2), 10_000)
+            },
+        );
+    }
+    let run_on = |threads: usize| {
+        let pool = rayon::ThreadPoolBuilder::new().num_threads(threads);
+        pool.build()
+            .unwrap()
+            .install(|| run(&mut Simulation::new(&scenario, 9).unwrap(), 5))
+    };
+    let days = run_on(1);
+    assert_eq!(days, run_on(4));
+
+    let sim = Simulation::new(&scenario, 9).unwrap();
+    let keys = sim.series();
+    let last = days.last().unwrap();
+    let numbers = RngRoot::new(9).family("flow.goods", last.date, "jitter");
+    for index in 0..count {
+        let key = SeriesKey {
+            subject: flow_subject(FlowId(index)),
+            metric: Metric::Done,
+        };
+        let done = last.row[keys.iter().position(|found| *found == key).unwrap()];
+        let shift = numbers.stream(u64::from(index)).between(-200, 200);
+        assert_eq!(done, 10_000 * (1000 + shift) / 1000, "поток {index}");
+    }
 }
 
 #[test]

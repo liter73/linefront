@@ -28,19 +28,85 @@ impl RngRoot {
             hasher.update(text.as_bytes());
         }
         hasher.update(&date.days().to_le_bytes());
-        Family(ChaCha8Rng::from_seed(*hasher.finalize().as_bytes()))
+        let seed = *hasher.finalize().as_bytes();
+        let (words, _) = seed.as_chunks::<4>();
+        Family {
+            key: std::array::from_fn(|index| u32::from_le_bytes(words[index])),
+            rng: ChaCha8Rng::from_seed(seed),
+        }
     }
 }
 
 /// Потоки всех сущностей одной системы на один день.
-pub struct Family(ChaCha8Rng);
+pub struct Family {
+    key: [u32; 8],
+    rng: ChaCha8Rng,
+}
 
 impl Family {
     pub fn stream(&self, entity: u64) -> Stream {
-        let mut rng = self.0.clone();
+        let mut rng = self.rng.clone();
         rng.set_stream(entity);
         Stream(rng)
     }
+
+    /// Равномерное целое из [lo, hi] по первому числу потока сущности.
+    ///
+    /// Результат тот же, что у [`Stream::between`], но вчетверо быстрее. Обычно сущности нужно
+    /// одно число в день, а поток ради него готовит тридцать два.
+    pub fn between(&self, entity: u64, lo: i64, hi: i64) -> i64 {
+        fit(self.first(entity), lo, hi).unwrap_or_else(|| self.stream(entity).between(lo, hi))
+    }
+
+    /// Начало первого блока ChaCha8 для потока сущности.
+    fn first(&self, entity: u64) -> u64 {
+        let [k0, k1, k2, k3, k4, k5, k6, k7] = self.key;
+        let [c0, c1, c2, c3] = CONSTANT;
+        let (low, high) = (entity as u32, (entity >> 32) as u32);
+        let mut state = [
+            c0, c1, c2, c3, k0, k1, k2, k3, k4, k5, k6, k7, 0, 0, low, high,
+        ];
+        for _ in 0..4 {
+            quarter(&mut state, 0, 4, 8, 12);
+            quarter(&mut state, 1, 5, 9, 13);
+            quarter(&mut state, 2, 6, 10, 14);
+            quarter(&mut state, 3, 7, 11, 15);
+            quarter(&mut state, 0, 5, 10, 15);
+            quarter(&mut state, 1, 6, 11, 12);
+            quarter(&mut state, 2, 7, 8, 13);
+            quarter(&mut state, 3, 4, 9, 14);
+        }
+        let word = |place: usize| u64::from(state[place].wrapping_add(CONSTANT[place]));
+        word(0) | word(1) << 32
+    }
+}
+
+/// Начало состояния ChaCha: «expand 32-byte k».
+const CONSTANT: [u32; 4] = [0x6170_7865, 0x3320_646e, 0x7962_2d32, 0x6b20_6574];
+
+/// Четверть раунда ChaCha.
+#[inline(always)]
+fn quarter(state: &mut [u32; 16], a: usize, b: usize, c: usize, d: usize) {
+    state[a] = state[a].wrapping_add(state[b]);
+    state[d] = (state[d] ^ state[a]).rotate_left(16);
+    state[c] = state[c].wrapping_add(state[d]);
+    state[b] = (state[b] ^ state[c]).rotate_left(12);
+    state[a] = state[a].wrapping_add(state[b]);
+    state[d] = (state[d] ^ state[a]).rotate_left(8);
+    state[c] = state[c].wrapping_add(state[d]);
+    state[b] = (state[b] ^ state[c]).rotate_left(7);
+}
+
+/// Число из [lo, hi] без перекоса. Нет, если случайное число надо взять заново.
+fn fit(value: u64, lo: i64, hi: i64) -> Option<i64> {
+    let span = hi.wrapping_sub(lo) as u64;
+    if span == u64::MAX {
+        return Some(value as i64);
+    }
+    let count = span + 1;
+    // Отбрасываем начало диапазона, которое не делится нацело.
+    let reject_below = count.wrapping_neg() % count;
+    (value >= reject_below).then(|| lo.wrapping_add((value % count) as i64))
 }
 
 pub struct Stream(ChaCha8Rng);
@@ -53,17 +119,9 @@ impl Stream {
     /// Равномерное целое из [lo, hi], без перекоса.
     pub fn between(&mut self, lo: i64, hi: i64) -> i64 {
         assert!(lo <= hi, "пустой диапазон");
-        let span = hi.wrapping_sub(lo) as u64;
-        if span == u64::MAX {
-            return self.next_u64() as i64;
-        }
-        let count = span + 1;
-        // Отбрасываем начало диапазона, которое не делится нацело.
-        let reject_below = count.wrapping_neg() % count;
         loop {
-            let value = self.next_u64();
-            if value >= reject_below {
-                return lo.wrapping_add((value % count) as i64);
+            if let Some(found) = fit(self.next_u64(), lo, hi) {
+                return found;
             }
         }
     }
@@ -102,6 +160,25 @@ mod tests {
             first(42, "flow", 100, 7, "jitter"),
             5_133_249_978_667_327_586
         );
+    }
+
+    /// Быстрый путь обязан давать те же числа, что и поток, даже когда первое число не подходит.
+    #[test]
+    fn one_number_equals_the_start_of_the_stream() {
+        let family = RngRoot::new(42).family("flow", SimDate::from_days(100), "jitter");
+        let far = [u64::from(u32::MAX), 1 << 32, u64::MAX];
+        for entity in (0..200).chain(far) {
+            assert_eq!(family.first(entity), family.stream(entity).next_u64());
+            // В последнем диапазоне заново берётся почти половина чисел.
+            for (lo, hi) in [(-100, 100), (7, 7), (i64::MIN, i64::MAX), (i64::MIN, 0)] {
+                let expected = family.stream(entity).between(lo, hi);
+                assert_eq!(
+                    family.between(entity, lo, hi),
+                    expected,
+                    "сущность {entity}"
+                );
+            }
+        }
     }
 
     #[test]

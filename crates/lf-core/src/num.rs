@@ -16,7 +16,7 @@ pub enum NumError {
 }
 
 /// Величина, которая хранится целым числом наименьших долей.
-pub trait Amount: Copy + Ord + fmt::Debug + fmt::Display + Default {
+pub trait Amount: Copy + Ord + fmt::Debug + fmt::Display + Default + Send + Sync {
     /// Сколько десятичных знаков скрыто в целом числе.
     const DECIMALS: u32;
     const ZERO: Self;
