@@ -1,0 +1,325 @@
+//! Дневной шаг: порядок фаз, действия игрока, хеш и разделы состояния.
+
+use crate::scenario::{Scenario, ScenarioError};
+use crate::system::{DayCtx, System};
+use lf_core::book::{BookError, BookKind};
+use lf_core::date::SimDate;
+use lf_core::history::{DayRecord, Hash, Section, SeriesKey};
+use lf_core::id::{CurrencyId, FlowId, GoodId, Id, InputId, PersonClassId};
+use lf_core::journal::{CauseRef, Episode, FlowRef, Journal};
+use lf_core::num::{Amount, NumError};
+use lf_core::phase::Phase;
+use lf_core::rng::RngRoot;
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum SimError {
+    #[error("сценарий: {0}")]
+    Scenario(#[from] ScenarioError),
+    #[error("{date}: день остановлен, {source}")]
+    Day { date: SimDate, source: BookError },
+    #[error("симуляция остановлена ошибкой и не может продолжаться")]
+    Stopped,
+    #[error("раздел «{name}»: {message}")]
+    Section { name: String, message: String },
+    #[error("действие отклонено: {0}")]
+    Input(String),
+}
+
+/// Действие игрока.
+///
+/// Временная форма этапа 1: прямое изменение потока. С появлением институтов действие станет
+/// предложением, которое проходит согласование.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum InputAction {
+    ChangeFlow {
+        flow: FlowRef,
+        /// Новая норма в долях единицы, 0 останавливает поток.
+        amount: i64,
+        effective: SimDate,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlayerInput {
+    pub id: InputId,
+    /// Дата мира, при которой действие введено.
+    pub queued: SimDate,
+    pub action: InputAction,
+}
+
+#[derive(Serialize, Deserialize)]
+struct CoreState {
+    date: SimDate,
+    seed: u64,
+    inputs: Vec<PlayerInput>,
+    journal: Journal,
+}
+
+const CORE: &str = "core";
+const GOODS: &str = "goods";
+const MONEY: &str = "money";
+const PEOPLE: &str = "people";
+const SECTION_VERSION: u32 = 1;
+
+pub struct Simulation {
+    core: CoreState,
+    goods: System<GoodId>,
+    money: System<CurrencyId>,
+    people: System<PersonClassId>,
+    stopped: bool,
+}
+
+impl Simulation {
+    pub fn new(scenario: &Scenario, seed: u64) -> Result<Self, SimError> {
+        scenario.validate()?;
+        let start = scenario.start;
+        let opening = |e: BookError| SimError::Scenario(e.into());
+        Ok(Self {
+            core: CoreState {
+                date: start,
+                seed,
+                inputs: Vec::new(),
+                journal: Journal::default(),
+            },
+            goods: System::new(&scenario.goods, start).map_err(opening)?,
+            money: System::new(&scenario.money, start).map_err(opening)?,
+            people: System::new(&scenario.people, start).map_err(opening)?,
+            stopped: false,
+        })
+    }
+
+    pub fn restore(scenario: &Scenario, sections: &[Section]) -> Result<Self, SimError> {
+        let bytes = |name: &str| {
+            let section = sections.iter().find(|section| section.name == name);
+            match section {
+                Some(section) if section.version == SECTION_VERSION => Ok(&section.bytes[..]),
+                Some(section) => Err(SimError::Section {
+                    name: name.to_owned(),
+                    message: format!("неизвестная версия {}", section.version),
+                }),
+                None => Err(SimError::Section {
+                    name: name.to_owned(),
+                    message: "раздела нет в файле".to_owned(),
+                }),
+            }
+        };
+        let named = |name: &'static str| {
+            move |message: String| SimError::Section {
+                name: name.to_owned(),
+                message,
+            }
+        };
+        scenario.validate()?;
+        Ok(Self {
+            core: postcard::from_bytes(bytes(CORE)?).map_err(|e| named(CORE)(e.to_string()))?,
+            goods: System::restore(&scenario.goods, bytes(GOODS)?).map_err(named(GOODS))?,
+            money: System::restore(&scenario.money, bytes(MONEY)?).map_err(named(MONEY))?,
+            people: System::restore(&scenario.people, bytes(PEOPLE)?).map_err(named(PEOPLE))?,
+            stopped: false,
+        })
+    }
+
+    pub fn date(&self) -> SimDate {
+        self.core.date
+    }
+
+    pub fn seed(&self) -> u64 {
+        self.core.seed
+    }
+
+    pub fn inputs(&self) -> &[PlayerInput] {
+        &self.core.inputs
+    }
+
+    pub fn open_episodes(&self) -> impl Iterator<Item = &Episode> {
+        self.core.journal.open_episodes()
+    }
+
+    /// Остаток в наименьших долях.
+    pub fn balance(&self, book: BookKind, account: u32, asset: u32) -> i64 {
+        fn read<A: lf_core::book::Asset>(system: &System<A>, account: u32, asset: u32) -> i64 {
+            let account = A::Account::from_index(account as usize);
+            system
+                .book
+                .balance(account, A::from_index(asset as usize))
+                .raw()
+        }
+        match book {
+            BookKind::Goods => read(&self.goods, account, asset),
+            BookKind::Money => read(&self.money, account, asset),
+            BookKind::People => read(&self.people, account, asset),
+        }
+    }
+
+    /// Порядок значений в `DayRecord::row`.
+    pub fn series(&self) -> Vec<SeriesKey> {
+        let mut keys = self.goods.series();
+        keys.extend(self.money.series());
+        keys.extend(self.people.series());
+        keys
+    }
+
+    pub fn row(&self) -> Vec<i64> {
+        let mut row = Vec::new();
+        self.goods.write_row(&mut row);
+        self.money.write_row(&mut row);
+        self.people.write_row(&mut row);
+        row
+    }
+
+    pub fn sections(&self) -> Vec<Section> {
+        let core = postcard::to_allocvec(&self.core).expect("состояние всегда можно записать");
+        [
+            (CORE, core),
+            (GOODS, self.goods.encode(Vec::new())),
+            (MONEY, self.money.encode(Vec::new())),
+            (PEOPLE, self.people.encode(Vec::new())),
+        ]
+        .into_iter()
+        .map(|(name, bytes)| Section {
+            name: name.to_owned(),
+            version: SECTION_VERSION,
+            bytes,
+        })
+        .collect()
+    }
+
+    pub fn hashes(&self) -> Vec<(String, Hash)> {
+        self.sections()
+            .into_iter()
+            .map(|section| (section.name, *blake3::hash(&section.bytes).as_bytes()))
+            .collect()
+    }
+
+    /// Ставит действие в очередь. Дата вступления обязана быть позже текущей.
+    pub fn queue_input(&mut self, action: InputAction) -> Result<InputId, SimError> {
+        let InputAction::ChangeFlow {
+            flow,
+            amount,
+            effective,
+        } = action;
+        let reject = |text: String| Err(SimError::Input(text));
+        if effective <= self.core.date {
+            return reject(format!(
+                "дата {effective} уже наступила, сейчас {}",
+                self.core.date
+            ));
+        }
+        if amount < 0 {
+            return reject("норма не может быть отрицательной".to_owned());
+        }
+        let count = match flow.book {
+            BookKind::Goods => self.goods.flows.len(),
+            BookKind::Money => self.money.flows.len(),
+            BookKind::People => self.people.flows.len(),
+        };
+        if flow.flow.index() >= count {
+            return reject("такого потока нет".to_owned());
+        }
+        let id = InputId::from_index(self.core.inputs.len());
+        self.core.inputs.push(PlayerInput {
+            id,
+            queued: self.core.date,
+            action,
+        });
+        Ok(id)
+    }
+
+    /// Считает следующий день. После ошибки состояние считается испорченным и дальше не идёт.
+    pub fn step(&mut self) -> Result<DayRecord, SimError> {
+        if self.stopped {
+            return Err(SimError::Stopped);
+        }
+        let date = self.core.date.next();
+        self.run_phases(date).map_err(|source| {
+            self.stopped = true;
+            SimError::Day { date, source }
+        })?;
+        self.core.date = date;
+        let (events, closed) = self.core.journal.drain();
+        Ok(DayRecord {
+            date,
+            hashes: self.hashes(),
+            events,
+            closed,
+            row: self.row(),
+        })
+    }
+
+    fn run_phases(&mut self, date: SimDate) -> Result<(), BookError> {
+        let rng = RngRoot::new(self.core.seed);
+
+        let headcount = self.headcount()?;
+        let mut ctx = DayCtx {
+            date,
+            rng: &rng,
+            journal: &mut self.core.journal,
+            headcount: &headcount,
+        };
+        self.goods.open_day(&mut ctx);
+        self.money.open_day(&mut ctx);
+        self.people.open_day(&mut ctx);
+        for input in &self.core.inputs {
+            let InputAction::ChangeFlow {
+                flow: FlowRef { book, flow },
+                amount,
+                effective,
+            } = input.action;
+            if effective == date {
+                let source = CauseRef::Input(input.id);
+                match book {
+                    BookKind::Goods => self.goods.change_amount(flow, amount, source, &mut ctx),
+                    BookKind::Money => self.money.change_amount(flow, amount, source, &mut ctx),
+                    BookKind::People => self.people.change_amount(flow, amount, source, &mut ctx),
+                }
+            }
+        }
+
+        for phase in [Phase::Open, Phase::Logistics, Phase::Consumption] {
+            let headcount = self.headcount()?;
+            let mut ctx = DayCtx {
+                date,
+                rng: &rng,
+                journal: &mut self.core.journal,
+                headcount: &headcount,
+            };
+            self.goods.settle(phase, &mut ctx)?;
+            self.money.settle(phase, &mut ctx)?;
+            self.people.settle(phase, &mut ctx)?;
+        }
+
+        self.goods.close_day(date, &mut self.core.journal);
+        self.money.close_day(date, &mut self.core.journal);
+        self.people.close_day(date, &mut self.core.journal);
+        self.goods.book.verify()?;
+        self.money.book.verify()?;
+        self.people.book.verify()
+    }
+
+    fn headcount(&self) -> Result<Vec<i64>, BookError> {
+        let book = &self.people.book;
+        book.accounts()
+            .iter()
+            .map(|(id, account)| {
+                let total: i128 = book
+                    .holdings(id)
+                    .iter()
+                    .map(|(_, people)| i128::from(people.raw()))
+                    .sum();
+                i64::try_from(total).map_err(|_| BookError::Number {
+                    book: BookKind::People,
+                    account: account.key.clone(),
+                    source: NumError::Overflow,
+                })
+            })
+            .collect()
+    }
+
+    pub fn flow_ref(book: BookKind, index: usize) -> FlowRef {
+        FlowRef {
+            book,
+            flow: FlowId::from_index(index),
+        }
+    }
+}

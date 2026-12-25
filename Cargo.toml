@@ -1,0 +1,34 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+publish = false
+
+[workspace.dependencies]
+lf-core = { path = "crates/lf-core" }
+
+blake3 = { version = "1.8.9", default-features = false }
+csv = "1.4"
+postcard = { version = "1.2.0", default-features = false, features = ["use-std"] }
+proptest = "1.12.0"
+rand_chacha = { version = "0.10.1", default-features = false }
+serde = { version = "1.0.230", features = ["derive"] }
+thiserror = "2"
+toml = "1"
+
+[workspace.lints.clippy]
+disallowed_types = "deny"
+disallowed_methods = "deny"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[profile.dev]
+opt-level = 1
+
+[profile.release]
+lto = "thin"

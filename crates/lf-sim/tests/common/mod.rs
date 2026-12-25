@@ -1,0 +1,101 @@
+//! Сборка малых сценариев для тестов.
+#![allow(dead_code)]
+
+use lf_core::book::{Account, AccountKind, PostingKind};
+use lf_core::date::SimDate;
+use lf_core::id::{FlowId, GoodId, Id, PeopleAccountId, PersonClassId, StockAccountId};
+use lf_core::num::{Amount, People, Qty};
+use lf_sim::flow::{FlowDef, Per};
+use lf_sim::scenario::{AssetInfo, Scenario};
+
+pub fn day(text: &str) -> SimDate {
+    SimDate::parse(text).unwrap()
+}
+
+pub fn info(key: &str) -> AssetInfo {
+    AssetInfo {
+        key: key.to_owned(),
+        name: key.to_owned(),
+        unit: "т".to_owned(),
+    }
+}
+
+pub fn account(key: &str) -> Account {
+    Account {
+        key: key.to_owned(),
+        name: key.to_owned(),
+        kind: if key == "world" {
+            AccountKind::Boundary
+        } else {
+            AccountKind::Internal
+        },
+    }
+}
+
+pub fn empty(start: &str) -> Scenario {
+    Scenario {
+        key: "test".to_owned(),
+        name: "test".to_owned(),
+        start: day(start),
+        provenance: Vec::new(),
+        goods: Default::default(),
+        money: Default::default(),
+        people: Default::default(),
+    }
+}
+
+/// Счета 0 = world, далее a, b, c; один товар.
+pub fn goods(start: &str, opening: &[(u32, i64)]) -> Scenario {
+    let mut scenario = empty(start);
+    scenario.goods.assets.push(info("fuel"));
+    for key in ["world", "a", "b", "c"] {
+        scenario.goods.accounts.push(account(key));
+    }
+    scenario.goods.opening = opening
+        .iter()
+        .map(|(id, raw)| (StockAccountId(*id), GoodId(0), Qty::from_raw(*raw)))
+        .collect();
+    scenario
+}
+
+pub fn flow(from: u32, to: Option<u32>, raw: i64) -> FlowDef<GoodId> {
+    FlowDef {
+        key: String::new(),
+        name: String::new(),
+        kind: match (from, to) {
+            (0, _) => PostingKind::Import,
+            (_, Some(0)) => PostingKind::Export,
+            (_, Some(_)) => PostingKind::Transfer,
+            (_, None) => PostingKind::Consume,
+        },
+        from: StockAccountId(from),
+        to: to.map(StockAccountId),
+        asset: GoodId(0),
+        amount: Qty::from_raw(raw),
+        per: Per::Day,
+        starts: None,
+        stops: None,
+        priority: 5,
+        jitter: 0,
+    }
+}
+
+pub fn add(scenario: &mut Scenario, mut def: FlowDef<GoodId>) -> FlowId {
+    def.key = format!("f{}", scenario.goods.flows.len());
+    scenario.goods.flows.push(def)
+}
+
+/// Добавляет счёт людей с заданной численностью.
+pub fn add_people(scenario: &mut Scenario, count: i64) -> PeopleAccountId {
+    if scenario.people.assets.is_empty() {
+        scenario.people.assets.push(info("adult"));
+    }
+    let key = format!("p{}", scenario.people.accounts.len());
+    let id = scenario.people.accounts.push(account(&key));
+    let class = PersonClassId::from_index(0);
+    scenario
+        .people
+        .opening
+        .push((id, class, People::from_raw(count)));
+    id
+}
