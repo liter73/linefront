@@ -1,0 +1,87 @@
+# Условный мир для проверки ядра. Числа придуманы и не описывают реальные места.
+key = "core-ledger"
+name = "Склад и два города"
+start = "2000-01-01"
+
+[[good]]
+key = "fuel"
+name = "Топливо"
+unit = "т"
+
+[[good]]
+key = "grain"
+name = "Зерно"
+unit = "т"
+
+[[currency]]
+key = "rub"
+name = "Рубли"
+unit = "руб."
+
+[[person_class]]
+key = "adult"
+name = "Взрослые"
+unit = "чел."
+
+[[table]]
+file = "goods_accounts.csv"
+source = "придумано для проверки ядра"
+as_of = "2026-12-25"
+license = "принадлежит проекту"
+confidence = "assumption"
+
+[[table]]
+file = "goods_opening.csv"
+source = "придумано для проверки ядра"
+as_of = "2026-12-25"
+license = "принадлежит проекту"
+confidence = "assumption"
+
+[[table]]
+file = "goods_flows.csv"
+source = "придумано для проверки ядра"
+as_of = "2026-12-25"
+license = "принадлежит проекту"
+confidence = "assumption"
+
+[[table]]
+file = "money_accounts.csv"
+source = "придумано для проверки ядра"
+as_of = "2026-12-25"
+license = "принадлежит проекту"
+confidence = "assumption"
+
+[[table]]
+file = "money_opening.csv"
+source = "придумано для проверки ядра"
+as_of = "2026-12-25"
+license = "принадлежит проекту"
+confidence = "assumption"
+
+[[table]]
+file = "money_flows.csv"
+source = "придумано для проверки ядра"
+as_of = "2026-12-25"
+license = "принадлежит проекту"
+confidence = "assumption"
+
+[[table]]
+file = "people_accounts.csv"
+source = "придумано для проверки ядра"
+as_of = "2026-12-25"
+license = "принадлежит проекту"
+confidence = "assumption"
+
+[[table]]
+file = "people_opening.csv"
+source = "придумано для проверки ядра"
+as_of = "2026-12-25"
+license = "принадлежит проекту"
+confidence = "assumption"
+
+[[table]]
+file = "people_flows.csv"
+source = "придумано для проверки ядра"
+as_of = "2026-12-25"
+license = "принадлежит проекту"
+confidence = "assumption"

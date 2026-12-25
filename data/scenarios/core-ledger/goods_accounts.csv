@@ -1,0 +1,5 @@
+key,name,kind
+world,Внешний рынок,boundary
+depot.north,Северный склад,internal
+city.a,Город А,internal
+city.b,Город Б,internal

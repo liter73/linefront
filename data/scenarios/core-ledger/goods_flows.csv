@@ -1,0 +1,10 @@
+key,name,from,to,asset,amount,per,people,starts,stops,priority,jitter
+fuel-import,Ввоз топлива,world,depot.north,fuel,80,day,,,2000-03-12,,100
+fuel-to-a,Топливо в город А,depot.north,city.a,fuel,30,day,,,,1,
+fuel-to-b,Топливо в город Б,depot.north,city.b,fuel,46,day,,,,2,
+fuel-use-a,Расход топлива в городе А,city.a,,fuel,0.1,thousand,city.a,,,,
+fuel-use-b,Расход топлива в городе Б,city.b,,fuel,0.1,thousand,city.b,,,,
+grain-import,Ввоз зерна,world,city.a,grain,4600,month,,,,,50
+grain-to-b,Зерно в город Б,city.a,city.b,grain,2800,month,,,,1,
+grain-use-a,Расход зерна в городе А,city.a,,grain,0.2,thousand,city.a,,,,
+grain-use-b,Расход зерна в городе Б,city.b,,grain,0.2,thousand,city.b,,,,
