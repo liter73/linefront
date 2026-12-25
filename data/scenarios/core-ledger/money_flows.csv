@@ -1,0 +1,5 @@
+key,name,from,to,asset,amount,per,people,starts,stops,priority,jitter
+wages-a,Зарплаты в городе А,employer,households.a,rub,700000,thousand,city.a,,,,
+wages-b,Зарплаты в городе Б,employer,households.b,rub,700000,thousand,city.b,,,,
+spending-a,Траты жителей города А,households.a,employer,rub,690000,thousand,city.a,,,,30
+spending-b,Траты жителей города Б,households.b,employer,rub,690000,thousand,city.b,,,,30

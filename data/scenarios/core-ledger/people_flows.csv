@@ -1,0 +1,2 @@
+key,name,from,to,asset,amount,per,people,starts,stops,priority,jitter
+move-b-a,Переезд из города Б в город А,city.b,city.a,adult,700,week,,2000-04-01,2000-10-01,,200

@@ -1,5 +1,9 @@
 //! Сценарий: описание начального мира. После проверки ссылки внутри него всегда верны.
 
+mod parse;
+
+pub use parse::closest;
+
 use crate::flow::FlowDef;
 use lf_core::book::{Account, AccountKind, Asset, Book, BookError, BookKind, PostingKind};
 use lf_core::date::SimDate;

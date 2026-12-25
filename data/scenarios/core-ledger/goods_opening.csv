@@ -1,0 +1,6 @@
+account,asset,amount
+depot.north,fuel,1200
+city.a,fuel,300
+city.b,fuel,500
+city.a,grain,2500
+city.b,grain,2000

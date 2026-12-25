@@ -1,0 +1,5 @@
+key,name,kind
+issuer,Эмитент,boundary
+employer,Работодатели,internal
+households.a,Жители города А,internal
+households.b,Жители города Б,internal

@@ -40,3 +40,14 @@ pub struct DayRecord {
     /// Значения рядов в порядке, который симуляция объявила при создании.
     pub row: Vec<i64>,
 }
+
+/// Один хеш мира из хешей всех разделов.
+pub fn combined_hash(hashes: &[(String, Hash)]) -> Hash {
+    let mut hasher = blake3::Hasher::new();
+    for (name, hash) in hashes {
+        hasher.update(&(name.len() as u64).to_le_bytes());
+        hasher.update(name.as_bytes());
+        hasher.update(hash);
+    }
+    *hasher.finalize().as_bytes()
+}
