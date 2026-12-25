@@ -1,0 +1,4 @@
+{"type":"FeatureCollection","features":[
+{"type":"Feature","properties":{"kind":"lake","name":"Круглое озеро"},"geometry":{"type":"Polygon","coordinates":[[[0.1,-0.02],[0.12,-0.08],[0.16,-0.1],[0.2,-0.08],[0.22,-0.02],[0.2,0.02],[0.16,0.04],[0.12,0.02],[0.1,-0.02]]]}},
+{"type":"Feature","properties":{"kind":"river","name":"Быстрая"},"geometry":{"type":"LineString","coordinates":[[0.36,0.62],[0.33,0.35],[0.36,0.1],[0.32,-0.15],[0.34,-0.5]]}}
+]}

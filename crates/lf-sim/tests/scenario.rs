@@ -1,29 +1,20 @@
+mod common;
+
+use common::scenario_files;
 use lf_core::history::combined_hash;
 use lf_sim::Simulation;
-use lf_sim::scenario::{Confidence, Scenario};
-use std::collections::BTreeMap;
-use std::path::Path;
-
-type Files = BTreeMap<String, String>;
+use lf_sim::scenario::{Confidence, Files, Scenario};
 
 fn sample() -> Files {
-    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/scenarios/core-ledger");
-    std::fs::read_dir(folder)
-        .unwrap()
-        .map(|entry| {
-            let path = entry.unwrap().path();
-            let name = path.file_name().unwrap().to_str().unwrap().to_owned();
-            (name, std::fs::read_to_string(path).unwrap())
-        })
-        .collect()
+    scenario_files("core-ledger")
 }
 
 /// Меняет один файл образца и возвращает текст ошибки.
 fn broken(file: &str, from: &str, to: &str) -> String {
     let mut files = sample();
-    let text = files.get_mut(file).unwrap();
+    let text = String::from_utf8(files[file].clone()).unwrap();
     assert!(text.contains(from), "в {file} нет «{from}»");
-    *text = text.replacen(from, to, 1);
+    files.insert(file.to_owned(), text.replacen(from, to, 1).into_bytes());
     Scenario::from_files(&files).unwrap_err().to_string()
 }
 
@@ -45,7 +36,10 @@ fn bom_and_windows_line_ends_change_nothing() {
     let expected = Scenario::from_files(&sample()).unwrap();
     let files: Files = sample()
         .into_iter()
-        .map(|(name, text)| (name, format!("\u{feff}{}", text.replace('\n', "\r\n"))))
+        .map(|(name, bytes)| {
+            let text = String::from_utf8(bytes).unwrap().replace('\n', "\r\n");
+            (name, format!("\u{feff}{text}").into_bytes())
+        })
         .collect();
     assert_eq!(Scenario::from_files(&files).unwrap(), expected);
 }
@@ -137,7 +131,7 @@ fn missing_and_extra_files_are_reported() {
     assert!(error.contains("people_flows.csv: таблица описана, но файла нет"));
 
     let mut files = sample();
-    files.insert("goods_flows (1).csv".to_owned(), String::new());
+    files.insert("goods_flows (1).csv".to_owned(), Vec::new());
     let error = Scenario::from_files(&files).unwrap_err().to_string();
     assert!(error.contains("goods_flows (1).csv: лишний файл"));
 

@@ -1,12 +1,12 @@
 //! Мир, который живёт в файле: создание, продолжение, повтор.
 
 use lf_analytics::ExplainError;
+use lf_analytics::front::FrontError;
 use lf_core::date::SimDate;
 use lf_core::id::InputId;
-use lf_sim::scenario::{Scenario, ScenarioError};
-use lf_sim::{InputAction, SECTIONS, SimError, Simulation};
+use lf_sim::scenario::{Files, Scenario, ScenarioError};
+use lf_sim::{InputAction, SECTIONS, SimError, Simulation, Space};
 use lf_store::{Migrations, NewSave, SaveFile, Snapshot, StoreError};
-use std::collections::BTreeMap;
 use std::path::Path;
 
 /// Контрольное состояние пишется в конце каждого тридцатидневного блока истории.
@@ -22,8 +22,15 @@ pub enum SessionError {
     Store(#[from] StoreError),
     #[error("{0}")]
     Explain(#[from] ExplainError),
+    #[error("{0}")]
+    Front(#[from] FrontError),
     #[error("не удалось прочитать «{path}»: {source}")]
     Read {
+        path: String,
+        source: std::io::Error,
+    },
+    #[error("не удалось записать «{path}»: {source}")]
+    Write {
         path: String,
         source: std::io::Error,
     },
@@ -44,36 +51,28 @@ pub struct ReplayReport {
     pub mismatch: Option<(SimDate, Vec<String>)>,
 }
 
-/// Все разделы пока имеют первую версию. При смене схемы сюда добавляется переход.
+/// Разделы состояния пока имеют первую версию. При смене схемы сюда добавляется переход.
 fn migrations() -> Migrations {
     SECTIONS
         .into_iter()
-        .chain([Scenario::SECTION])
         .fold(Migrations::default(), |all, name| all.with(name, &[]))
+        .with(Scenario::SECTION, &[Scenario::upgrade_from_1])
 }
 
-/// Читает папку сценария: `scenario.toml` и таблицы CSV.
-pub fn read_scenario_folder(folder: &Path) -> Result<BTreeMap<String, String>, SessionError> {
+/// Читает папку сценария: главный файл, таблицы, фигуры карты и рельеф.
+pub fn read_scenario_folder(folder: &Path) -> Result<Files, SessionError> {
     let failed = |path: &Path| {
         let path = path.display().to_string();
         move |source| SessionError::Read { path, source }
     };
-    let mut files = BTreeMap::new();
+    let mut files = Files::new();
     for entry in std::fs::read_dir(folder).map_err(failed(folder))? {
         let path = entry.map_err(failed(folder))?.path();
         let name = path.file_name().unwrap_or_default().to_string_lossy();
-        if name.ends_with(".csv") || name.ends_with(".toml") {
-            let text = std::fs::read_to_string(&path).map_err(|source| {
-                if source.kind() == std::io::ErrorKind::InvalidData {
-                    SessionError::Usage(format!(
-                        "«{}» не в кодировке UTF-8. В Excel выберите «CSV UTF-8»",
-                        path.display()
-                    ))
-                } else {
-                    failed(&path)(source)
-                }
-            })?;
-            files.insert(name.into_owned(), text);
+        let known = [".toml", ".csv", ".geojson", ".png"];
+        if known.iter().any(|end| name.ends_with(end)) {
+            let bytes = std::fs::read(&path).map_err(failed(&path))?;
+            files.insert(name.into_owned(), bytes);
         }
     }
     Ok(files)
@@ -82,7 +81,7 @@ pub fn read_scenario_folder(folder: &Path) -> Result<BTreeMap<String, String>, S
 impl Session {
     pub fn create(
         path: &Path,
-        files: &BTreeMap<String, String>,
+        files: &Files,
         seed: u64,
         replace: bool,
     ) -> Result<Self, SessionError> {
@@ -107,6 +106,7 @@ impl Session {
             series: &sim.series(),
             row: &sim.row(),
             hashes: &sim.hashes(),
+            picture: sim.space().map(Space::picture),
         };
         let file = SaveFile::create(path, &new, replace)?;
         Ok(Self {
@@ -140,7 +140,7 @@ impl Session {
     ) -> Result<(), SessionError> {
         for left in (0..days).rev() {
             let record = self.sim.step()?;
-            self.file.push_day(&record);
+            self.file.push_day(&record)?;
             let block_ends = (record.date.days() + 1).rem_euclid(CHECKPOINT_DAYS) == 0;
             if block_ends || left == 0 {
                 self.save()?;
@@ -163,6 +163,18 @@ impl Session {
         let id = self.sim.queue_input(action)?;
         self.save()?;
         Ok(id)
+    }
+
+    /// Проверяет файл целиком. Возвращает число проверенных контрольных состояний.
+    pub fn check(&self) -> Result<usize, SessionError> {
+        let snapshots = self.file.check()?;
+        let date = self.file.date();
+        // Поле хранится точно, картина округлённо: они записаны отдельно и обязаны сходиться.
+        if self.file.picture(date)?.as_ref() != self.sim.space().map(Space::picture) {
+            let text = format!("карта за {date} не совпадает с полем контроля");
+            return Err(StoreError::Corrupt(text).into());
+        }
+        Ok(snapshots)
     }
 
     /// Считает мир заново по сценарию, seed и действиям игрока и сверяет хеш каждого дня.

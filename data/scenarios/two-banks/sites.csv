@@ -1,0 +1,9 @@
+key,name,kind,state,lat,lon,people,power_mw
+west.capital,Западная столица,settlement,west,0.15,-0.85,900000,
+west.port,Западный порт,port,west,-0.5463,-0.6,120000,
+west.junction,Узел Средний,junction,west,0.1,-0.35,,
+border,Пограничный,settlement,east,0.15,0.1,15000,
+bridge,Заречный,settlement,east,0.15,0.45,60000,
+coast,Береговой,settlement,west,-0.35,-0.15,40000,
+east.capital,Восточная столица,settlement,east,0.1,0.95,1200000,
+east.power,Восточная станция,power_plant,east,-0.25,0.75,,1200

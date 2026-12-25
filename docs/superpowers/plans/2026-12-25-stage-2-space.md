@@ -116,7 +116,7 @@
 - `World { theatre: Theatre, river_ease: f64, states, sites, links: Table<…>, shapes: Vec<Shape>, speeds: Table<SpeedId, SpeedPatch>, relief: Option<Relief> }`.
 - `State { key, name, role: Role }`, `enum Role { Side(Side), Access(Side), Closed }`; `Site { key, name, kind: SiteKind, state: StateId, place: GeoPoint, people: Option<u32>, power_mw: Option<u32> }`, `enum SiteKind { Settlement, Junction, Port, PowerPlant, Industry }`; `Link { key, from: SiteId, to: SiteId, kind: Rail | Road, length_km: f64, path: Vec<GeoPoint> }`; `SpeedPatch { key, name, from: SimDate, until: SimDate, place: GeoPoint, radius_km: f64, km_per_day: f64 }`.
 - `enum ShapeKind { State(StateId), Region(StateId), Held(Side), Lake, River }`, `Shape { kind, name: String, parts: Vec<Vec<GeoPoint>> }`: у площадей части являются кольцами, у рек линиями. Области (`Region`) нужны только для показа.
-- Файлы сценария: таблица `[theatre]` и `[[state]]` в `scenario.toml`; `sites.csv`, `links.geojson`, `areas.geojson`, `water.geojson`, `front_speed.csv`, `relief.png`. Для `core-ledger` их нет, и `Scenario::world` равен `None`.
+- Файлы сценария: таблица `[theatre]` и `[[state]]` в `scenario.toml`; `sites.csv`, `links.geojson`, `borders.geojson`, `held.geojson`, `water.geojson`, `front_speed.csv`, `relief.png`. Для `core-ledger` их нет, и `Scenario::world` равен `None`.
 
 - [ ] Тест `reads_two_banks`: сценарий-образец «Два берега», 4×3 блока, две стороны, страна с доступом, закрытая страна, море, озеро, река, 8 объектов, 3 участка давления.
 - [ ] Тест `mistakes_name_the_line`: неизвестная страна, координаты вне диапазона, скорость 200 км/день, дата окончания раньше начала, фигура без происхождения дают ошибку с именем файла и строкой или номером фигуры.
@@ -146,8 +146,8 @@
 **Файлы:** создать `crates/lf-core/src/picture.rs`, `crates/lf-store/src/frames.rs`, `crates/lf-analytics/src/front.rs`; изменить `crates/lf-store/src/file.rs`, `crates/lf-cli/src/{main.rs,render.rs,session.rs}`.
 
 **Даёт:**
-- `Frame`: C одним байтом на клетку (`round(127·C)`, −128 у закрытых), только изменившиеся блоки; `Picture::apply(&Frame)`, `Picture::at(CellId) -> Option<f64>`. Оба типа живут в `lf-core`, чтобы хранилище не зависело от поля.
-- Таблица `field_block (start, days, data)`: полная картина и изменения до 29 дней, zstd; формат файла 2, переход с 1 добавляет пустую таблицу. `SaveFile::picture(date) -> Result<Option<Picture>, StoreError>`.
+- `Frame`: C одним байтом на клетку (128 + `round(127·C)`, 0 у закрытых), только изменившиеся блоки; `Picture::apply(&Frame)`, `Picture::at(CellId) -> Option<f64>`. Оба типа живут в `lf-core`, чтобы хранилище не зависело от поля.
+- Таблица `frame (day, full, data, hash)`: полная картина в начале каждого 30-дневного блока, в остальные дни изменения, zstd; формат файла 2, переход с 1 добавляет пустую таблицу при первой записи. `SaveFile::picture(date) -> Result<Option<Picture>, StoreError>`.
 - `lf_analytics::front::{look(&SaveFile, SimDate) -> FrontView, change(&SaveFile, from, to) -> FrontChange}`: линии уровней 0 и ±0,5, длина, площади по странам, вклады, смены владельцев.
 - Команда `linefront front ФАЙЛ [--date ДАТА] [--since ДАТА] [--geojson ФАЙЛ]`.
 
@@ -162,9 +162,9 @@
 **Файлы:** `crates/lf-core/src/rng.rs`, `crates/lf-sim/src/system.rs`, `docs/research/2026-12-core-scale.md`, `docs/SIMULATION_RULES.md` (раздел 3, п. 4).
 
 - [ ] Замер до изменений: `cargo run --release -p lf-cli --example scale -- 100000 30`, сохранить вывод.
-- [ ] Восемь соседних сущностей берут числа из одного блока ChaCha8: номер потока = сущность / 8, место в блоке = сущность mod 8. Тест `neighbours_are_independent`: 100 000 сущностей, среднее и корреляция соседей в пределах трёх стандартных отклонений; эталонное число обновить.
+- [ ] Одно число на сущность стоит один блок ChaCha8 вместо четырёх, а само число прежнее. Тест сверяет его с полным потоком. Первоначально задумывалось делить один блок между восемью соседями: это изменило бы все эталоны, а нужной скорости удалось добиться и так.
 - [ ] План потоков считается блоками по 1 024 в несколько потоков и складывается по порядку. Тест `threads_do_not_matter` для мира с потоками: хеши при 1 и 4 потоках совпадают.
-- [ ] Эталонные хеши меняются из-за другого способа брать случайные числа. Записать причину в описании PR.
+- [ ] Эталонные хеши прежние.
 - [ ] Замер после: цель 50 мс на день при 200 000 счетов. Если не вышло, записать, куда уходит время.
 - [ ] Коммит «Ускорение дневного шага». Обновить документы части А и открыть PR «Линия фронта».
 

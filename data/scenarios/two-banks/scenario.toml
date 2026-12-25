@@ -1,0 +1,77 @@
+# Выдуманная страна в океане у нулевого меридиана. Она нужна для проверки линии фронта и не
+# описывает реальные места, стороны и события.
+key = "two-banks"
+name = "Два берега"
+start = "2000-01-01"
+
+[theatre]
+# Широта и долгота центра карты.
+center = [0.0, 0.0]
+# Блоков по 64 км: с запада на восток и с юга на север.
+tiles = [4, 3]
+# Какую долю скорости оставляет линии река.
+river_ease = 0.1
+
+# role: plus и minus — стороны, plus-access и minus-access — страны, пустившие войска стороны,
+# closed — страны, куда линия не заходит.
+[[state]]
+key = "west"
+name = "Западная республика"
+role = "plus"
+
+[[state]]
+key = "east"
+name = "Восточный союз"
+role = "minus"
+
+[[state]]
+key = "ally"
+name = "Северное княжество"
+role = "minus-access"
+
+[[state]]
+key = "neutral"
+name = "Нейтральный край"
+role = "closed"
+
+[[table]]
+file = "borders.geojson"
+source = "придумано для проверки линии фронта"
+as_of = "2026-12-25"
+license = "принадлежит проекту"
+confidence = "assumption"
+
+[[table]]
+file = "held.geojson"
+source = "придумано для проверки линии фронта"
+as_of = "2026-12-25"
+license = "принадлежит проекту"
+confidence = "assumption"
+
+[[table]]
+file = "water.geojson"
+source = "придумано для проверки линии фронта"
+as_of = "2026-12-25"
+license = "принадлежит проекту"
+confidence = "assumption"
+
+[[table]]
+file = "sites.csv"
+source = "придумано для проверки линии фронта"
+as_of = "2026-12-25"
+license = "принадлежит проекту"
+confidence = "assumption"
+
+[[table]]
+file = "links.geojson"
+source = "придумано для проверки линии фронта"
+as_of = "2026-12-25"
+license = "принадлежит проекту"
+confidence = "assumption"
+
+[[table]]
+file = "front_speed.csv"
+source = "придумано для проверки линии фронта"
+as_of = "2026-12-25"
+license = "принадлежит проекту"
+confidence = "assumption"

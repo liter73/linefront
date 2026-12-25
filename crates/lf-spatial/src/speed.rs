@@ -15,7 +15,7 @@ pub struct SpeedMap {
 impl SpeedMap {
     pub fn new(grid: &Grid) -> Self {
         Self {
-            tiles: vec![None; grid.tiles()],
+            tiles: vec![None; grid.theatre().tiles()],
         }
     }
 
@@ -23,6 +23,17 @@ impl SpeedMap {
     pub fn add(&mut self, cell: CellId, km_per_day: f64) {
         if km_per_day != 0.0 {
             add(&mut self.tiles, cell, km_per_day);
+        }
+    }
+
+    /// Прибавляет скорости другой карты.
+    pub fn add_map(&mut self, other: &Self) {
+        for (tile, more) in self.tiles.iter_mut().zip(&other.tiles) {
+            match (tile, more) {
+                (Some(tile), Some(more)) => tile.iter_mut().zip(more).for_each(|(a, b)| *a += b),
+                (tile @ None, Some(more)) => *tile = Some(more.clone()),
+                (_, None) => {}
+            }
         }
     }
 

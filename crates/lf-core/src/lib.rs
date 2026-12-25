@@ -11,4 +11,5 @@ pub mod id;
 pub mod journal;
 pub mod num;
 pub mod phase;
+pub mod picture;
 pub mod rng;

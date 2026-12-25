@@ -2,5 +2,6 @@
 //! журнала, который симуляция записала в момент расчёта.
 
 mod explain;
+pub mod front;
 
 pub use explain::{CauseNode, ExplainError, Explanation, Node, Part, explain};

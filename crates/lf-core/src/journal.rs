@@ -5,7 +5,8 @@
 
 use crate::book::BookKind;
 use crate::date::SimDate;
-use crate::id::{EpisodeId, EventId, FlowId, InputId};
+use crate::geo::Side;
+use crate::id::{EpisodeId, EventId, FlowId, InputId, SiteId, SpeedId, StateId};
 use crate::phase::Phase;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -28,6 +29,12 @@ pub struct HoldingRef {
 pub enum Subject {
     Flow(FlowRef),
     Holding(HoldingRef),
+    // Новые варианты дописываются в конец: номер варианта хранится в файлах.
+    Site(SiteId),
+    State(StateId),
+    /// Источник скорости линии фронта.
+    Speed(SpeedId),
+    World,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -37,6 +44,8 @@ pub enum CauseRef {
     Input(InputId),
     /// Так мир устроен с самого начала: расход больше поступления.
     Initial,
+    /// Источник скорости линии фронта.
+    Speed(SpeedId),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -59,7 +68,17 @@ pub struct CauseLink {
 pub enum EventKind {
     FlowStarted,
     FlowStopped,
-    FlowChanged { from: i64, to: i64 },
+    FlowChanged {
+        from: i64,
+        to: i64,
+    },
+    /// Владелец больше не контролирует объект уверенно.
+    SiteContested,
+    SiteTaken {
+        side: Side,
+    },
+    /// Линия дошла до края карты, дальше она не считается.
+    LineAtEdge,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

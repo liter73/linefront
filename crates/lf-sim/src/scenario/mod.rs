@@ -2,7 +2,7 @@
 
 mod parse;
 
-pub use parse::closest;
+pub use lf_world::table::{Confidence, Files, Provenance, closest};
 
 use crate::flow::FlowDef;
 use lf_core::book::{Account, AccountKind, Asset, Book, BookError, BookKind, PostingKind};
@@ -10,27 +10,10 @@ use lf_core::date::SimDate;
 use lf_core::history::Section;
 use lf_core::id::{CurrencyId, FlowId, GoodId, Id, PersonClassId, Table};
 use lf_core::num::Amount;
+use lf_world::World;
+use lf_world::table::{TableError, file_error};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Confidence {
-    Confirmed,
-    Estimated,
-    Assumption,
-}
-
-/// Откуда взята таблица сценария.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Provenance {
-    pub table: String,
-    pub source: String,
-    pub as_of: String,
-    pub license: String,
-    pub confidence: Confidence,
-    pub rows: u32,
-}
 
 /// Описание актива: товара, валюты или группы людей.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -60,7 +43,7 @@ impl<A: Asset> Default for BookSetup<A> {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Scenario {
     pub key: String,
     pub name: String,
@@ -70,18 +53,17 @@ pub struct Scenario {
     pub goods: BookSetup<GoodId>,
     pub money: BookSetup<CurrencyId>,
     pub people: BookSetup<PersonClassId>,
+    /// Карта. У мира без географии её нет. Поле стоит последним: так переход со старой версии
+    /// раздела дописывает его в конец.
+    pub world: Option<World>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ScenarioError {
-    #[error("{file}, строка {line}: {message}")]
-    Row {
-        file: String,
-        line: u64,
-        message: String,
-    },
-    #[error("{file}: {message}")]
-    File { file: String, message: String },
+    #[error(transparent)]
+    Table(#[from] TableError),
+    #[error("карта: {0}")]
+    World(String),
     #[error("{book}: {message}")]
     Rule { book: BookKind, message: String },
     #[error("начальные остатки: {0}")]
@@ -91,7 +73,13 @@ pub enum ScenarioError {
 impl Scenario {
     /// Имя раздела, под которым сценарий хранится в файле сохранения.
     pub const SECTION: &'static str = "scenario";
-    const VERSION: u32 = 1;
+    const VERSION: u32 = 2;
+
+    /// Переход раздела с версии 1: карты в ней не было.
+    pub fn upgrade_from_1(bytes: &[u8]) -> Result<Vec<u8>, String> {
+        const NO_WORLD: u8 = 0;
+        Ok([bytes, &[NO_WORLD]].concat())
+    }
 
     pub fn to_section(&self) -> Section {
         Section {
@@ -102,15 +90,9 @@ impl Scenario {
     }
 
     pub fn from_section(section: &Section) -> Result<Self, ScenarioError> {
-        let unreadable = |message: String| ScenarioError::File {
-            file: Self::SECTION.to_owned(),
-            message,
-        };
+        let unreadable = |message: String| file_error(Self::SECTION, message);
         if section.version != Self::VERSION {
-            return Err(unreadable(format!(
-                "неизвестная версия {}",
-                section.version
-            )));
+            return Err(unreadable(format!("неизвестная версия {}", section.version)).into());
         }
         let scenario: Self =
             postcard::from_bytes(&section.bytes).map_err(|e| unreadable(e.to_string()))?;
@@ -126,7 +108,10 @@ impl Scenario {
         self.goods.open_book()?.verify()?;
         self.money.open_book()?.verify()?;
         self.people.open_book()?.verify()?;
-        Ok(())
+        self.world
+            .iter()
+            .try_for_each(World::validate)
+            .map_err(ScenarioError::World)
     }
 }
 

@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::marker::PhantomData;
 
-pub trait Id: Copy + Ord + fmt::Debug {
+pub trait Id: Copy + Ord + fmt::Debug + Send + Sync {
     fn from_index(index: usize) -> Self;
     fn index(self) -> usize;
 }
@@ -78,6 +78,11 @@ impl<I: Id, T> Table<I, T> {
 
     pub fn len(&self) -> usize {
         self.rows.len()
+    }
+
+    /// Все строки по порядку номеров.
+    pub fn rows(&self) -> &[T] {
+        &self.rows
     }
 
     pub fn is_empty(&self) -> bool {

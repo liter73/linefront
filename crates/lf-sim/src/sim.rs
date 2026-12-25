@@ -1,6 +1,7 @@
 //! Дневной шаг: порядок фаз, действия игрока, хеш и разделы состояния.
 
 use crate::scenario::{Scenario, ScenarioError};
+use crate::space::{Space, SpaceError};
 use crate::system::{DayCtx, System};
 use lf_core::book::{BookError, BookKind};
 use lf_core::date::SimDate;
@@ -9,15 +10,25 @@ use lf_core::id::{CurrencyId, FlowId, GoodId, Id, InputId, PersonClassId};
 use lf_core::journal::{CauseRef, Episode, FlowRef, Journal};
 use lf_core::num::{Amount, NumError};
 use lf_core::phase::Phase;
+use lf_core::picture::Frame;
 use lf_core::rng::RngRoot;
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+/// Почему день не посчитан.
+#[derive(Debug, Clone, PartialEq, thiserror::Error)]
+pub enum DayError {
+    #[error(transparent)]
+    Book(#[from] BookError),
+    #[error("линия фронта: {0}")]
+    Space(#[from] SpaceError),
+}
+
+#[derive(Debug, Clone, PartialEq, thiserror::Error)]
 pub enum SimError {
     #[error("сценарий: {0}")]
     Scenario(#[from] ScenarioError),
     #[error("{date}: день остановлен, {source}")]
-    Day { date: SimDate, source: BookError },
+    Day { date: SimDate, source: DayError },
     #[error("симуляция остановлена ошибкой и не может продолжаться")]
     Stopped,
     #[error("раздел «{name}»: {message}")]
@@ -55,14 +66,16 @@ struct CoreState {
     journal: Journal,
 }
 
-/// Разделы состояния, которые отдаёт `sections`.
-pub const SECTIONS: [&str; 5] = [CORE, INPUTS, GOODS, MONEY, PEOPLE];
+/// Разделы состояния, которые отдаёт `sections`. Последние два есть только у мира с картой.
+pub const SECTIONS: [&str; 7] = [CORE, INPUTS, GOODS, MONEY, PEOPLE, FIELD, SITES];
 
 const CORE: &str = "core";
 const INPUTS: &str = "inputs";
 const GOODS: &str = "goods";
 const MONEY: &str = "money";
 const PEOPLE: &str = "people";
+const FIELD: &str = "field";
+const SITES: &str = "sites";
 const SECTION_VERSION: u32 = 1;
 
 pub struct Simulation {
@@ -72,6 +85,7 @@ pub struct Simulation {
     goods: System<GoodId>,
     money: System<CurrencyId>,
     people: System<PersonClassId>,
+    space: Option<Space>,
     stopped: bool,
 }
 
@@ -80,6 +94,11 @@ impl Simulation {
         scenario.validate()?;
         let start = scenario.start;
         let opening = |e: BookError| SimError::Scenario(e.into());
+        let space = scenario
+            .world
+            .as_ref()
+            .map(|world| Space::new(world, start).map_err(ScenarioError::World))
+            .transpose()?;
         Ok(Self {
             core: CoreState {
                 date: start,
@@ -90,6 +109,7 @@ impl Simulation {
             goods: System::new(&scenario.goods, start).map_err(opening)?,
             money: System::new(&scenario.money, start).map_err(opening)?,
             people: System::new(&scenario.people, start).map_err(opening)?,
+            space,
             stopped: false,
         })
     }
@@ -116,6 +136,13 @@ impl Simulation {
             }
         };
         scenario.validate()?;
+        let space = match &scenario.world {
+            Some(world) => {
+                let restored = Space::restore(world, bytes(FIELD)?, bytes(SITES)?);
+                Some(restored.map_err(named(FIELD))?)
+            }
+            None => None,
+        };
         Ok(Self {
             core: postcard::from_bytes(bytes(CORE)?).map_err(|e| named(CORE)(e.to_string()))?,
             inputs: postcard::from_bytes(bytes(INPUTS)?)
@@ -123,6 +150,7 @@ impl Simulation {
             goods: System::restore(&scenario.goods, bytes(GOODS)?).map_err(named(GOODS))?,
             money: System::restore(&scenario.money, bytes(MONEY)?).map_err(named(MONEY))?,
             people: System::restore(&scenario.people, bytes(PEOPLE)?).map_err(named(PEOPLE))?,
+            space,
             stopped: false,
         })
     }
@@ -137,6 +165,11 @@ impl Simulation {
 
     pub fn inputs(&self) -> &[PlayerInput] {
         &self.inputs
+    }
+
+    /// Карта и линия фронта. У мира без географии их нет.
+    pub fn space(&self) -> Option<&Space> {
+        self.space.as_ref()
     }
 
     pub fn open_episodes(&self) -> impl Iterator<Item = &Episode> {
@@ -164,6 +197,7 @@ impl Simulation {
         let mut keys = self.goods.series();
         keys.extend(self.money.series());
         keys.extend(self.people.series());
+        keys.extend(self.space.iter().flat_map(Space::series));
         keys
     }
 
@@ -172,19 +206,25 @@ impl Simulation {
         self.goods.write_row(&mut row);
         self.money.write_row(&mut row);
         self.people.write_row(&mut row);
+        if let Some(space) = &self.space {
+            space.write_row(&mut row);
+        }
         row
     }
 
     pub fn sections(&self) -> Vec<Section> {
         let error = "состояние всегда можно записать";
+        let space = self.space.iter();
+        let space = space.flat_map(|s| [(FIELD, s.field_bytes()), (SITES, s.site_bytes())]);
         [
             (CORE, postcard::to_allocvec(&self.core).expect(error)),
             (INPUTS, postcard::to_allocvec(&self.inputs).expect(error)),
-            (GOODS, self.goods.encode(Vec::new())),
-            (MONEY, self.money.encode(Vec::new())),
-            (PEOPLE, self.people.encode(Vec::new())),
+            (GOODS, self.goods.encode()),
+            (MONEY, self.money.encode()),
+            (PEOPLE, self.people.encode()),
         ]
         .into_iter()
+        .chain(space)
         .map(|(name, bytes)| Section {
             name: name.to_owned(),
             version: SECTION_VERSION,
@@ -253,22 +293,25 @@ impl Simulation {
             return Err(SimError::Stopped);
         }
         let date = self.core.date.next();
-        self.run_phases(date).map_err(|source| {
+        let frame = self.run_phases(date).map_err(|source| {
             self.stopped = true;
             SimError::Day { date, source }
         })?;
         self.core.date = date;
         let (events, closed) = self.core.journal.drain();
+        let (hashes, row) = rayon::join(|| self.hashes(), || self.row());
         Ok(DayRecord {
             date,
-            hashes: self.hashes(),
+            hashes,
             events,
             closed,
-            row: self.row(),
+            row,
+            frame,
         })
     }
 
-    fn run_phases(&mut self, date: SimDate) -> Result<(), BookError> {
+    /// Возвращает, как за день изменилась картина поля контроля.
+    fn run_phases(&mut self, date: SimDate) -> Result<Option<Frame>, DayError> {
         let rng = RngRoot::new(self.core.seed);
 
         let headcount = self.headcount()?;
@@ -309,13 +352,18 @@ impl Simulation {
             self.money.settle(phase, &mut ctx)?;
             self.people.settle(phase, &mut ctx)?;
         }
+        let frame = match &mut self.space {
+            Some(space) => Some(space.advance(date, &mut self.core.journal)?),
+            None => None,
+        };
 
         self.goods.close_day(date, &mut self.core.journal);
         self.money.close_day(date, &mut self.core.journal);
         self.people.close_day(date, &mut self.core.journal);
         self.goods.book.verify()?;
         self.money.book.verify()?;
-        self.people.book.verify()
+        self.people.book.verify()?;
+        Ok(frame)
     }
 
     fn headcount(&self) -> Result<Vec<i64>, BookError> {

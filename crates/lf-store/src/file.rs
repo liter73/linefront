@@ -1,17 +1,25 @@
-use crate::series::{BLOCK_DAYS, GROUP, OpenBlock, block_start, read_series};
+use crate::frames::{self, DayFrame};
+use crate::series::{BLOCK_DAYS, GROUP, OpenBlock, block_start, read_day, read_series};
 use crate::{Migrations, StoreError};
 use lf_core::date::SimDate;
+use lf_core::geo::Theatre;
 use lf_core::history::{DayRecord, Hash, Section, SeriesKey};
 use lf_core::id::{EpisodeId, EventId};
 use lf_core::journal::{Episode, Event, Subject};
+use lf_core::picture::Picture;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Transaction, params};
 use serde::de::DeserializeOwned;
+use std::collections::BTreeMap;
+use std::collections::btree_map::Entry;
 use std::path::{Path, PathBuf};
 
 /// «LINF»: отличает сохранение от других баз SQLite.
 const APPLICATION_ID: i32 = 0x4C49_4E46;
-const FORMAT: u32 = 1;
 const LEVEL: i32 = 3;
+
+/// Переходы формата: элемент `i` переводит версию `i + 1` в `i + 2`. Новый файл проходит их все.
+const UPGRADES: [&str; 1] = [frames::TABLE];
+const FORMAT: u32 = UPGRADES.len() as u32 + 1;
 
 const SCHEMA: &str = "
 CREATE TABLE meta (key TEXT PRIMARY KEY, value) WITHOUT ROWID;
@@ -50,6 +58,8 @@ pub struct NewSave<'a> {
     pub series: &'a [SeriesKey],
     pub row: &'a [i64],
     pub hashes: &'a [(String, Hash)],
+    /// Картина поля контроля на начало. Нет у мира без карты.
+    pub picture: Option<&'a Picture>,
 }
 
 /// Контрольное состояние мира.
@@ -64,6 +74,8 @@ pub struct SaveFile {
     date: SimDate,
     count: usize,
     block: Option<OpenBlock>,
+    /// Картина последнего принятого дня. Нет у мира без карты.
+    picture: Option<Picture>,
     pending: Pending,
 }
 
@@ -73,6 +85,8 @@ struct Pending {
     events: Vec<Event>,
     closed: Vec<Episode>,
     hashes: Vec<(SimDate, Vec<(String, Hash)>)>,
+    /// Изменения картины и сама картина, если день начинает новый блок истории.
+    frames: Vec<DayFrame>,
 }
 
 impl SaveFile {
@@ -100,10 +114,11 @@ impl SaveFile {
         std::fs::File::create(path)?;
         let mut db = connect(path)?;
         db.pragma_update(None, "application_id", APPLICATION_ID)?;
-        db.pragma_update(None, "user_version", FORMAT)?;
+        db.pragma_update(None, "user_version", 1)?;
         let date = new.snapshot.date;
         let tx = db.transaction()?;
         tx.execute_batch(SCHEMA)?;
+        upgrade(&tx)?;
         for (key, value) in [
             ("start", i64::from(date.days())),
             ("date", i64::from(date.days())),
@@ -139,6 +154,11 @@ impl SaveFile {
             block.push(new.row);
             write_block(&tx, &block)?;
         }
+        if let Some(picture) = new.picture {
+            let theatre = encode(&picture.theatre());
+            tx.execute("INSERT INTO meta VALUES ('theatre', ?1)", [theatre])?;
+            DayFrame::whole(date, picture)?.write(&tx)?;
+        }
         tx.commit()?;
         db.close().map_err(|(_, error)| error.into())
     }
@@ -164,11 +184,13 @@ impl SaveFile {
         let count = usize::try_from(meta::<i64>(&db, "series")?)
             .map_err(|_| StoreError::Corrupt("число рядов отрицательное".to_owned()))?;
         let block = read_open_block(&db, date, count)?;
+        let picture = theatre(&db)?.map(|theatre| frames::read(&db, theatre, date));
         Ok(Self {
+            block,
+            picture: picture.transpose()?,
             db,
             date,
             count,
-            block,
             pending: Pending::default(),
         })
     }
@@ -233,8 +255,14 @@ impl SaveFile {
     }
 
     /// Принимает посчитанный день. До `checkpoint` он хранится только в памяти.
-    pub fn push_day(&mut self, record: &DayRecord) {
+    pub fn push_day(&mut self, record: &DayRecord) -> Result<(), StoreError> {
         let day = record.date.days();
+        if let Some(picture) = &mut self.picture {
+            let frame = record.frame.as_ref().filter(|frame| picture.apply(frame));
+            let frame = frame.ok_or(StoreError::WrongMap(record.date))?;
+            let frame = DayFrame::next(record.date, frame, picture)?;
+            self.pending.frames.push(frame);
+        }
         if self.count > 0 {
             if let Some(full) = self.block.take_if(|b| b.start != block_start(day)) {
                 // Блок, который уже лежит в файле целиком, второй раз не пишем.
@@ -252,6 +280,7 @@ impl SaveFile {
         self.pending
             .hashes
             .push((record.date, record.hashes.clone()));
+        Ok(())
     }
 
     /// Записывает накопленные дни и состояние одной транзакцией.
@@ -266,6 +295,7 @@ impl SaveFile {
                 expected: self.date,
             });
         }
+        upgrade(&tx)?;
         for block in self.pending.blocks.iter().chain(&self.block) {
             write_block(&tx, block)?;
         }
@@ -286,6 +316,9 @@ impl SaveFile {
         for (date, hashes) in &self.pending.hashes {
             write_hashes(&tx, *date, hashes)?;
         }
+        for frame in &self.pending.frames {
+            frame.write(&tx)?;
+        }
         write_snapshot(&tx, snapshot)?;
         tx.execute(
             "UPDATE meta SET value = ?1 WHERE key = 'date'",
@@ -304,12 +337,7 @@ impl SaveFile {
         from: SimDate,
         to: SimDate,
     ) -> Result<Vec<(SimDate, i64)>, StoreError> {
-        let id: Option<i64> = self
-            .db
-            .prepare_cached("SELECT id FROM series WHERE key = ?1")?
-            .query_row([encode(&key)], |row| row.get(0))
-            .optional()?;
-        let Some(id) = id.and_then(|id| usize::try_from(id).ok()) else {
+        let Some(id) = self.series_id(key)? else {
             return Ok(Vec::new());
         };
         let mut query = self.db.prepare_cached(
@@ -335,6 +363,66 @@ impl SaveFile {
             );
         }
         Ok(values)
+    }
+
+    /// Значения нескольких рядов за один день. У ряда, которого нет в файле, нет и значения.
+    pub fn values(
+        &self,
+        keys: impl IntoIterator<Item = SeriesKey>,
+        date: SimDate,
+    ) -> Result<Vec<Option<i64>>, StoreError> {
+        let mut query = self.db.prepare_cached(
+            "SELECT first, days, data FROM series_block WHERE grp = ?1 AND start = ?2",
+        )?;
+        let mut read = |group: usize| -> Result<Vec<i64>, StoreError> {
+            let start = block_start(date.days());
+            let row = query.query_row(params![group as i64, start], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+            });
+            let Some((first, days, data)): Option<(i32, i32, Vec<u8>)> = row.optional()? else {
+                return Ok(Vec::new());
+            };
+            let day = date.days() - first;
+            if (0..days).contains(&day) {
+                read_day(&data, days, day)
+            } else {
+                Ok(Vec::new())
+            }
+        };
+        let mut groups = BTreeMap::new();
+        let mut values = Vec::new();
+        for key in keys {
+            let Some(id) = self.series_id(key)? else {
+                values.push(None);
+                continue;
+            };
+            let group = match groups.entry(id / GROUP) {
+                Entry::Occupied(found) => found.into_mut(),
+                Entry::Vacant(empty) => empty.insert(read(id / GROUP)?),
+            };
+            values.push(group.get(id % GROUP).copied());
+        }
+        Ok(values)
+    }
+
+    fn series_id(&self, key: SeriesKey) -> Result<Option<usize>, StoreError> {
+        let id: Option<i64> = self
+            .db
+            .prepare_cached("SELECT id FROM series WHERE key = ?1")?
+            .query_row([encode(&key)], |row| row.get(0))
+            .optional()?;
+        Ok(id.and_then(|id| usize::try_from(id).ok()))
+    }
+
+    /// Картина поля контроля на конец дня. Нет у мира без карты и у дня, которого нет в файле.
+    pub fn picture(&self, date: SimDate) -> Result<Option<Picture>, StoreError> {
+        let Some(picture) = &self.picture else {
+            return Ok(None);
+        };
+        if !(self.start()?..=self.date).contains(&date) {
+            return Ok(None);
+        }
+        frames::read(&self.db, picture.theatre(), date).map(Some)
     }
 
     pub fn event(&self, id: EventId) -> Result<Option<Event>, StoreError> {
@@ -445,6 +533,9 @@ impl SaveFile {
         while let Some(row) = blocks.next()? {
             read_series(&row.get::<_, Vec<u8>>(1)?, row.get(0)?, 0)?;
         }
+        if let Some(picture) = &self.picture {
+            frames::check(&self.db, picture.theatre(), self.start()?, self.date)?;
+        }
         self.scan::<Event>("SELECT data FROM event")?;
         self.scan::<Episode>("SELECT data FROM episode")?;
         Ok(days.len())
@@ -491,6 +582,32 @@ fn meta<T: rusqlite::types::FromSql>(db: &Connection, key: &str) -> Result<T, St
         rusqlite::Error::QueryReturnedNoRows => StoreError::Corrupt(format!("нет записи «{key}»")),
         other => other.into(),
     })
+}
+
+fn theatre(db: &Connection) -> Result<Option<Theatre>, StoreError> {
+    let data: Option<Vec<u8>> = db
+        .query_row("SELECT value FROM meta WHERE key = 'theatre'", [], |row| {
+            row.get(0)
+        })
+        .optional()?;
+    let theatre: Option<Theatre> = data.map(|bytes| decode(&bytes)).transpose()?;
+    if theatre.is_some_and(|theatre| !theatre.fits()) {
+        return Err(StoreError::Corrupt("размер карты невозможен".to_owned()));
+    }
+    Ok(theatre)
+}
+
+/// Доводит формат файла до текущего. Старый файл меняется только при первой записи в него, чтобы
+/// просмотр оставлял его прежним.
+fn upgrade(tx: &Transaction<'_>) -> Result<(), StoreError> {
+    let format: u32 = tx.pragma_query_value(None, "user_version", |row| row.get(0))?;
+    for step in UPGRADES.iter().skip(format as usize - 1) {
+        tx.execute_batch(step)?;
+    }
+    if format < FORMAT {
+        tx.pragma_update(None, "user_version", FORMAT)?;
+    }
+    Ok(())
 }
 
 fn encode<T: serde::Serialize>(value: &T) -> Vec<u8> {

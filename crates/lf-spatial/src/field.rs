@@ -4,12 +4,14 @@
 //! площадь сохраняется точно. Каждый блок читает неизменное состояние и пишет свой новый массив,
 //! так что порядок потоков не влияет на результат.
 
+use crate::threads::{for_each, map};
 use crate::{Grid, Ground, SpeedMap, UsedSpeed};
-use lf_core::geo::{CellId, TILE, TILE_CELLS};
+use lf_core::geo::{CellId, MAX_LINE_SPEED, TILE, TILE_CELLS, Theatre};
 use lf_core::id::Id;
+use lf_core::picture::Picture;
 
 /// Полуширина спорной зоны в клетках. Клетка равна километру, поэтому и в км.
-const W: f64 = 3.0;
+pub(crate) const W: f64 = 3.0;
 /// Там, где 1 − C² меньше, скорость не действует: иначе растёт шум округления и линия
 /// разгоняется сама.
 const CUTOFF: f64 = 1e-4;
@@ -17,8 +19,6 @@ const CUTOFF: f64 = 1e-4;
 const MIN_SPREAD: f64 = 0.25;
 /// Наибольшее произведение коэффициента на шаг времени, при котором расчёт устойчив с запасом.
 const STEP: f64 = 0.2;
-/// Быстрее линия вышла бы за сутки из блоков, выбранных утром.
-const MAX_SPEED: f64 = 60.0;
 /// Выход за [−1, 1] от округления, который молча обрезается.
 const ROUNDING: f64 = 1e-12;
 /// Значение в закрытой клетке: 1 − C² = 0, поэтому она никогда не считается спорной.
@@ -32,7 +32,7 @@ const WIDE: usize = TILE + 2 * REACH;
 
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
 pub enum FieldError {
-    #[error("скорость линии {km_per_day} км/день, а предел 60")]
+    #[error("скорость линии {km_per_day} км/день, а предел {MAX_LINE_SPEED}")]
     TooFast { km_per_day: f64 },
     #[error("поле контроля вышло за [−1, 1] в блоке {tile}")]
     OutOfRange { tile: usize },
@@ -49,8 +49,7 @@ pub struct FieldDay {
 
 #[derive(Debug, Clone)]
 pub struct ControlField {
-    tiles_x: usize,
-    tiles_y: usize,
+    theatre: Theatre,
     values: Vec<f64>,
     /// Состояние следующего подшага. Для блоков, которые не считаются, совпадает с `values`.
     next: Vec<f64>,
@@ -88,17 +87,25 @@ impl ControlField {
 
     fn from_values(grid: &Grid, values: Vec<f64>) -> Self {
         Self {
-            tiles_x: grid.tiles_x(),
-            tiles_y: grid.tiles_y(),
+            theatre: grid.theatre(),
             next: values.clone(),
             values,
-            active: vec![false; grid.tiles()],
+            active: vec![false; grid.theatre().tiles()],
         }
     }
 
     /// Значение поля. В закрытой клетке смысла не имеет.
     pub fn at(&self, cell: CellId) -> f64 {
         self.values[cell.index()]
+    }
+
+    /// Значения клеток одного блока.
+    pub(crate) fn tile(&self, tile: usize) -> &[f64] {
+        &self.values[tile * TILE_CELLS..(tile + 1) * TILE_CELLS]
+    }
+
+    pub(crate) fn tiles(&self) -> usize {
+        self.active.len()
     }
 
     /// Считает один день. После `OutOfRange` состояние испорчено.
@@ -168,10 +175,10 @@ impl ControlField {
 
     /// Блок и до восьми его соседей.
     fn around(&self, tile: usize) -> impl Iterator<Item = usize> {
-        let (x, y) = (tile % self.tiles_x, tile / self.tiles_x);
-        let rows = y.saturating_sub(1)..=(y + 1).min(self.tiles_y - 1);
-        let columns = x.saturating_sub(1)..=(x + 1).min(self.tiles_x - 1);
-        let width = self.tiles_x;
+        let (x, y) = (tile % self.tiles_x(), tile / self.tiles_x());
+        let rows = y.saturating_sub(1)..=(y + 1).min(self.tiles_y() - 1);
+        let columns = x.saturating_sub(1)..=(x + 1).min(self.tiles_x() - 1);
+        let width = self.tiles_x();
         rows.flat_map(move |y| columns.clone().map(move |x| y * width + x))
     }
 
@@ -179,7 +186,7 @@ impl ControlField {
         let mut fastest = 0.0;
         for tile in self.active_tiles() {
             for km_per_day in speed.tile(tile).into_iter().flatten() {
-                if !within(*km_per_day, MAX_SPEED) {
+                if !within(*km_per_day, MAX_LINE_SPEED) {
                     let km_per_day = *km_per_day;
                     return Err(FieldError::TooFast { km_per_day });
                 }
@@ -194,16 +201,16 @@ impl ControlField {
             c: [CLOSED; P * P],
             open: [false; P * P],
         };
-        let (tx, ty) = (tile % self.tiles_x, tile / self.tiles_x);
+        let (tx, ty) = (tile % self.tiles_x(), tile / self.tiles_x());
         // Откуда у соседа брать клетки и куда их класть: (сдвиг блока, первая клетка, место, длина).
         let sides = [(0, TILE - 1, 0, 1), (1, 0, 1, TILE), (2, 0, TILE + 1, 1)];
         for (dy, from_y, to_y, rows) in sides {
             for (dx, from_x, to_x, columns) in sides {
                 let (x, y) = (tx + dx, ty + dy);
-                if x == 0 || y == 0 || x > self.tiles_x || y > self.tiles_y {
+                if x == 0 || y == 0 || x > self.tiles_x() || y > self.tiles_y() {
                     continue;
                 }
-                let neighbour = (y - 1) * self.tiles_x + x - 1;
+                let neighbour = (y - 1) * self.tiles_x() + x - 1;
                 let values = &self.values[neighbour * TILE_CELLS..];
                 let open = ground.open_tile(neighbour);
                 for row in 0..rows {
@@ -251,19 +258,19 @@ impl ControlField {
 
     /// Закрывает края, за которыми блок сегодня не считается.
     fn seal(&self, tile: usize, east: &mut [f64], north: &mut [f64]) {
-        let (x, y) = (tile % self.tiles_x, tile / self.tiles_x);
+        let (x, y) = (tile % self.tiles_x(), tile / self.tiles_x());
         let idle = |inside: bool, tile: usize| !inside || !self.active[tile];
         if idle(x > 0, tile.wrapping_sub(1)) {
             east.iter_mut().step_by(TILE + 1).for_each(|f| *f = 0.0);
         }
-        if idle(x + 1 < self.tiles_x, tile + 1) {
+        if idle(x + 1 < self.tiles_x(), tile + 1) {
             let last = east.iter_mut().skip(TILE).step_by(TILE + 1);
             last.for_each(|f| *f = 0.0);
         }
-        if idle(y > 0, tile.wrapping_sub(self.tiles_x)) {
+        if idle(y > 0, tile.wrapping_sub(self.tiles_x())) {
             north[..TILE].fill(0.0);
         }
-        if idle(y + 1 < self.tiles_y, tile + self.tiles_x) {
+        if idle(y + 1 < self.tiles_y(), tile + self.tiles_x()) {
             north[TILE * TILE..].fill(0.0);
         }
     }
@@ -281,7 +288,7 @@ impl ControlField {
         out: &mut [f64],
         used: &mut [f64],
     ) {
-        let (left, bottom) = (tile % self.tiles_x * TILE, tile / self.tiles_x * TILE);
+        let (left, bottom) = (tile % self.tiles_x() * TILE, tile / self.tiles_x() * TILE);
         for y in 0..TILE {
             for x in 0..TILE {
                 let i = (y + 1) * P + x + 1;
@@ -319,23 +326,31 @@ impl ControlField {
     }
 
     fn cell(&self, (x, y): (usize, usize)) -> CellId {
-        let tile = y / TILE * self.tiles_x + x / TILE;
-        CellId::from_index(tile * TILE_CELLS + y % TILE * TILE + x % TILE)
+        self.theatre.cell(x, y)
+    }
+
+    fn tiles_x(&self) -> usize {
+        usize::from(self.theatre.tiles_x)
+    }
+
+    fn tiles_y(&self) -> usize {
+        usize::from(self.theatre.tiles_y)
     }
 
     /// Клетка, в которую попадает точка: центр клетки имеет целые координаты.
     fn place_at(&self, (x, y): (f64, f64)) -> Option<(usize, usize)> {
-        let index = |value: f64, tiles: usize| {
+        let index = |value: f64, cells: usize| {
             let place = (value + 0.5).floor();
-            (place >= 0.0 && place < (tiles * TILE) as f64).then_some(place as usize)
+            (place >= 0.0 && place < cells as f64).then_some(place as usize)
         };
-        Some((index(x, self.tiles_x)?, index(y, self.tiles_y)?))
+        let (width, height) = (self.theatre.width(), self.theatre.height());
+        Some((index(x, width)?, index(y, height)?))
     }
 
     fn collect_used(&self, local: &[Option<Box<[f64]>>]) -> UsedSpeed {
         let mut used = UsedSpeed::new(self.active.len());
         for (tile, local) in self.active_tiles().zip(local) {
-            let (left, bottom) = (tile % self.tiles_x * TILE, tile / self.tiles_x * TILE);
+            let (left, bottom) = (tile % self.tiles_x() * TILE, tile / self.tiles_x() * TILE);
             for (index, area) in local.iter().flat_map(|local| local.iter().enumerate()) {
                 if *area != 0.0 {
                     let place = (left + index % WIDE - REACH, bottom + index / WIDE - REACH);
@@ -347,7 +362,7 @@ impl ControlField {
     }
 
     fn at_edge(&self, ground: &Ground) -> bool {
-        let (width, height) = (self.tiles_x * TILE, self.tiles_y * TILE);
+        let (width, height) = (self.theatre.width(), self.theatre.height());
         let rows = (0..height).flat_map(|y| [(0, y), (width - 1, y)]);
         let columns = (0..width).flat_map(|x| [(x, 0), (x, height - 1)]);
         rows.chain(columns).any(|place| {
@@ -356,14 +371,24 @@ impl ControlField {
         })
     }
 
+    /// Картина для истории и показа. Закрытые клетки в ней отмечены.
+    pub fn picture(&self, ground: &Ground) -> Picture {
+        let tiles = map(self.tiles(), |tile| {
+            let values = ground.open_tile(tile).iter().zip(self.tile(tile));
+            let bytes = values.map(|(open, c)| Picture::byte(open.then_some(*c)));
+            bytes.collect::<Vec<u8>>()
+        });
+        Picture::new(self.theatre, tiles.concat())
+    }
+
     /// Точное состояние для продолжения расчёта.
     ///
     /// Однородный блок занимает одно число. В остальных байты чисел разложены по старшинству:
     /// соседние клетки похожи старшими байтами, и такой порядок сжимается лучше.
     pub fn encode(&self) -> Vec<u8> {
         let mut bytes = Vec::new();
-        bytes.extend((self.tiles_x as u16).to_le_bytes());
-        bytes.extend((self.tiles_y as u16).to_le_bytes());
+        bytes.extend(self.theatre.tiles_x.to_le_bytes());
+        bytes.extend(self.theatre.tiles_y.to_le_bytes());
         for tile in self.values.chunks(TILE_CELLS) {
             let even = tile.iter().all(|c| c.to_bits() == tile[0].to_bits());
             let values = if even { &tile[..1] } else { tile };
@@ -386,12 +411,13 @@ impl ControlField {
         };
         let size = take(4)?;
         let size = [size[0], size[1], size[2], size[3]];
-        let expected = [grid.tiles_x() as u16, grid.tiles_y() as u16].map(u16::to_le_bytes);
+        let theatre = grid.theatre();
+        let expected = [theatre.tiles_x, theatre.tiles_y].map(u16::to_le_bytes);
         if size != [expected[0], expected[1]].concat()[..] {
             return Err("размер поля не совпадает с картой".to_owned());
         }
-        let mut values = Vec::with_capacity(grid.cells());
-        for _ in 0..grid.tiles() {
+        let mut values = Vec::with_capacity(theatre.cells());
+        for _ in 0..theatre.tiles() {
             let count = match take(1)?[0] {
                 0 => 1,
                 1 => TILE_CELLS,
@@ -500,15 +526,4 @@ impl Window {
 /// Для NaN ответ тоже «нет».
 fn within(value: f64, limit: f64) -> bool {
     value.abs() <= limit
-}
-
-#[cfg(feature = "parallel")]
-fn for_each<T: Send>(jobs: Vec<T>, work: impl Fn(T) + Sync + Send) {
-    use rayon::prelude::*;
-    jobs.into_par_iter().for_each(work);
-}
-
-#[cfg(not(feature = "parallel"))]
-fn for_each<T>(jobs: Vec<T>, work: impl Fn(T)) {
-    jobs.into_iter().for_each(work);
 }

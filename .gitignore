@@ -3,3 +3,4 @@ node_modules/
 dist/
 *.linefront
 .DS_Store
+!crates/*/tests/data/*.linefront
