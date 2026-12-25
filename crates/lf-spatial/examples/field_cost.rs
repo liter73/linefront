@@ -60,7 +60,11 @@ fn main() {
             substeps = field.day(&ground, &speed).expect("день считается").substeps;
         }
         let per_day = clock.elapsed().as_secs_f64() * 1000.0 / f64::from(days);
-        let bytes = field.encode().len() as f64 / 1e6;
+        let clock = Instant::now();
+        let state = field.encode();
+        blake3::hash(&state);
+        let save = clock.elapsed().as_secs_f64() * 1000.0;
+        let bytes = state.len() as f64 / 1e6;
         let clock = Instant::now();
         let found = areas(&ground, &field, 2);
         let measure = clock.elapsed().as_secs_f64() * 1000.0;
@@ -70,9 +74,9 @@ fn main() {
         let length: f64 = lines.iter().map(Line::length_km).sum();
         println!(
             "до {fastest:>4} км/день: подшагов {substeps:>3}, {per_day:>7.1} мс/день, \
-             состояние {bytes:.1} МБ; площади {:.0} км² за {measure:.1} мс, \
+             состояние {bytes:.1} МБ с хешем за {save:.1} мс; площади {:.0} км² за {measure:.1} мс, \
              линия {length:.0} км за {draw:.1} мс",
-            found.plus()
+            found.weighted_plus
         );
     }
 }

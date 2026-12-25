@@ -100,6 +100,32 @@ fn whole_story_from_new_to_verify() {
 }
 
 #[test]
+fn borders_that_do_not_meet_are_reported() {
+    let folder = tempfile::tempdir().unwrap();
+    let at = folder.path();
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/scenarios/two-banks");
+    std::fs::create_dir(at.join("карта")).unwrap();
+    for entry in std::fs::read_dir(source).unwrap() {
+        let path = entry.unwrap().path();
+        std::fs::copy(&path, at.join("карта").join(path.file_name().unwrap())).unwrap();
+    }
+    let new = |out: &str| ok(at, &["new", "--scenario", "карта", "--out", out]);
+    assert!(!new("ровно").contains("Границы стран"));
+
+    let borders = at.join("карта/borders.geojson");
+    let text = std::fs::read_to_string(&borders).unwrap();
+    let east = text.lines().nth(2).unwrap();
+    let moved = text.replace(east, &east.replace("[0.0,", "[0.01,"));
+    std::fs::write(borders, moved).unwrap();
+    let text = new("со щелью");
+    assert!(
+        text.contains("Границы стран сходятся не везде: ничьей земли 1"),
+        "{text}"
+    );
+    assert!(text.contains("общей 0 км²"), "{text}");
+}
+
+#[test]
 fn existing_world_is_kept_without_force() {
     let (folder, scenario) = world();
     let at = folder.path();

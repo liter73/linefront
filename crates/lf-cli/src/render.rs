@@ -2,12 +2,12 @@
 
 use lf_analytics::{CauseNode, Explanation, Node};
 use lf_core::book::{Asset, BookKind};
-use lf_core::id::Id;
+use lf_core::id::{Id, SpeedId};
 use lf_core::journal::{Episode, EpisodeKind, Event, EventKind, FlowRef, HoldingRef, Subject};
 use lf_core::num::{Amount, format_scaled};
 use lf_sim::flow::Per;
 use lf_sim::scenario::{BookSetup, Scenario};
-use lf_sim::{InputAction, PlayerInput};
+use lf_sim::{Coverage, InputAction, PlayerInput};
 use std::fmt::Write;
 
 struct HoldingText {
@@ -136,6 +136,7 @@ fn write_cause(
             || "действие игрока".to_owned(),
             |input| input_text(scenario, input),
         ),
+        Node::Speed(id) => speed_text(scenario, *id),
         // У нехватки без событий виновник неизвестен: например, расход мог вырасти вместе с
         // числом жителей. Известно только то, что поступления не хватило.
         Node::Initial if matches!(effect, Some(Node::Episode(_))) => {
@@ -172,18 +173,17 @@ pub fn episode_text(scenario: &Scenario, episode: &Episode) -> String {
             let what = format!("«{}» выполняется не полностью", text.name);
             (what, text.unit, text.decimals)
         }
-        (EpisodeKind::FlowShortfall, Subject::Holding(holding)) => {
-            let text = holding_text(scenario, holding);
-            (text.account, text.unit, text.decimals)
-        }
+        // Других сочетаний программа не создаёт.
+        _ => return format!("нехватка ({period})"),
     };
     let missing = format_scaled(episode.integral, decimals);
     format!("{what} ({period}), за всё время не хватило {missing} {unit}")
 }
 
 fn event_text(scenario: &Scenario, event: &Event) -> String {
-    let Subject::Flow(flow) = event.subject else {
-        return format!("{}: событие", event.date);
+    let flow = match event.subject {
+        Subject::Flow(flow) => flow,
+        subject => return place_event_text(scenario, event, subject),
     };
     let text = flow_text(scenario, flow);
     let number = |raw: i64| format_scaled(i128::from(raw), text.decimals);
@@ -200,7 +200,49 @@ fn event_text(scenario: &Scenario, event: &Event) -> String {
             text.unit,
             text.per
         ),
+        _ => format!("{date}: событие потока «{name}»"),
     }
+}
+
+/// Событие на карте: смена контроля объекта или выход линии к краю.
+fn place_event_text(scenario: &Scenario, event: &Event, subject: Subject) -> String {
+    let date = event.date;
+    let world = scenario.world.as_ref();
+    let name = match (world, subject) {
+        (Some(world), Subject::Site(id)) => world.sites.get(id).map_or("", |site| &site.name),
+        _ => "",
+    };
+    match event.kind {
+        EventKind::SiteContested => format!("{date}: «{name}» стал спорным"),
+        EventKind::SiteTaken { side } => {
+            let side = world.map_or("", |world| world.side_name(side));
+            format!("{date}: «{name}» перешёл под контроль: {side}")
+        }
+        EventKind::LineAtEdge => {
+            format!("{date}: линия фронта дошла до края карты, дальше она не считается")
+        }
+        _ => format!("{date}: событие"),
+    }
+}
+
+fn speed_text(scenario: &Scenario, id: SpeedId) -> String {
+    let world = scenario.world.as_ref();
+    let patch = world.and_then(|world| world.speeds.get(id));
+    patch.map_or_else(
+        || "участок давления".to_owned(),
+        |patch| format!("участок давления «{}»", patch.name),
+    )
+}
+
+/// Предупреждение для автора сценария, если границы стран не сходятся.
+pub fn coverage_text(coverage: Coverage) -> Option<String> {
+    let Coverage { overlaps, gaps } = coverage;
+    (overlaps + gaps > 0).then(|| {
+        format!(
+            "Границы стран сходятся не везде: ничьей земли {gaps} км², туда линия не заходит; \
+             общей {overlaps} км², она отдана стране, которая раньше в списке"
+        )
+    })
 }
 
 pub fn input_text(scenario: &Scenario, input: &PlayerInput) -> String {

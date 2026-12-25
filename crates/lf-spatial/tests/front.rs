@@ -6,7 +6,9 @@ use common::{Plain, W, cell, grid, place, profile};
 use lf_core::date::SimDate;
 use lf_core::geo::{CellId, MapPoint, Side};
 use lf_core::id::{Id, StateId};
-use lf_spatial::{ControlField, Grid, Ground, Line, SiteChange, SiteControl, areas, contour};
+use lf_spatial::{
+    ControlField, Grid, Ground, Line, SiteChange, SiteControl, StateArea, areas, contour,
+};
 
 fn front(world: &Plain, level: f64) -> Vec<Line> {
     contour(
@@ -160,12 +162,14 @@ fn areas_match_shapes() {
     let close = |value: f64, expected: f64| {
         assert!((value - expected).abs() < 1e-6, "{value} против {expected}");
     };
-    close(found.plus(), 8192.0);
-    close(found.minus(), 8192.0);
-    for state in &found.by_state {
-        close(state.plus + state.minus, 8192.0);
+    close(found.weighted_plus, 8192.0);
+    // Линия совпадает с границей стран, поэтому ни одна не держит чужой земли.
+    let both = |state: &StateArea| (state.plus, state.minus);
+    let expected = [(8192.0, 0.0), (0.0, 8192.0)];
+    for (state, (plus, minus)) in found.by_state.iter().zip(expected) {
+        close(both(state).0, plus);
+        close(both(state).1, minus);
     }
-    assert!(found.by_state[0].plus > 7900.0 && found.by_state[1].minus > 7900.0);
     // |C| < 0,5 на расстоянии до 1,65 км: по две клетки в обе стороны от линии.
     close(found.contested, 4.0 * 128.0);
 
@@ -175,7 +179,24 @@ fn areas_match_shapes() {
             ground.close(cell(&grid, x, y));
         }
     }
-    close(areas(&ground, &field, 2).plus(), 4096.0);
+    close(areas(&ground, &field, 2).weighted_plus, 4096.0);
+}
+
+#[test]
+fn a_slanted_line_divides_the_area_evenly() {
+    let grid = grid(2, 2);
+    let mut ground = Ground::closed(grid.cells());
+    for index in 0..grid.cells() {
+        ground.open(CellId::from_index(index), Some(StateId(0)));
+    }
+    // Линия под углом через точку (60, 63,5): слева 60,5 км из 128 в каждом ряду в среднем.
+    let field = ControlField::new(&grid, &ground, |id| {
+        let (x, y) = place(&grid, id);
+        profile((60.0 - x) * 0.8 + (y - 63.5) * 0.6)
+    });
+    let found = areas(&ground, &field, 1).by_state[0];
+    assert!((found.plus - 60.5 * 128.0).abs() < 1.0, "{found:?}");
+    assert!((found.plus + found.minus - 16_384.0).abs() < 1e-6);
 }
 
 #[test]

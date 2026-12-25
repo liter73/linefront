@@ -153,7 +153,9 @@ fn first_branch(mut causes: &[CauseNode]) -> Vec<&'static str> {
             Node::Episode(episode) => match episode.subject {
                 lf_core::journal::Subject::Holding(_) => "дефицит",
                 lf_core::journal::Subject::Flow(_) => "недопоставка",
+                _ => "другое",
             },
+            Node::Speed(_) => "давление",
             Node::Input(_) => "игрок",
             Node::Initial => "сценарий",
             Node::Repeated => "повтор",

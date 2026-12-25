@@ -26,6 +26,17 @@ impl SpeedMap {
         }
     }
 
+    /// Прибавляет скорости другой карты.
+    pub fn add_map(&mut self, other: &Self) {
+        for (tile, more) in self.tiles.iter_mut().zip(&other.tiles) {
+            match (tile, more) {
+                (Some(tile), Some(more)) => tile.iter_mut().zip(more).for_each(|(a, b)| *a += b),
+                (tile @ None, Some(more)) => *tile = Some(more.clone()),
+                (_, None) => {}
+            }
+        }
+    }
+
     pub fn get(&self, cell: CellId) -> f64 {
         self.tile(cell.index() / TILE_CELLS)
             .map_or(0.0, |tile| tile[cell.index() % TILE_CELLS])

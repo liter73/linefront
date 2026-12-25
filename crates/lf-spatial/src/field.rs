@@ -10,7 +10,7 @@ use lf_core::geo::{CellId, MAX_LINE_SPEED, TILE, TILE_CELLS, Theatre};
 use lf_core::id::Id;
 
 /// Полуширина спорной зоны в клетках. Клетка равна километру, поэтому и в км.
-const W: f64 = 3.0;
+pub(crate) const W: f64 = 3.0;
 /// Там, где 1 − C² меньше, скорость не действует: иначе растёт шум округления и линия
 /// разгоняется сама.
 const CUTOFF: f64 = 1e-4;

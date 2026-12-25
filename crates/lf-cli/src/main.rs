@@ -185,6 +185,10 @@ fn execute(command: Command) -> Result<(), SessionError> {
                 session.sim.date(),
                 out.display()
             );
+            let coverage = session.sim.space().map(lf_sim::Space::coverage);
+            if let Some(text) = coverage.and_then(render::coverage_text) {
+                println!("{text}");
+            }
         }
         Command::Run { file, days } => {
             let mut session = Session::open(&file)?;

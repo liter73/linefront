@@ -3,7 +3,7 @@
 use lf_core::book::{Asset, BookKind};
 use lf_core::date::SimDate;
 use lf_core::history::{Metric, SeriesKey};
-use lf_core::id::Id;
+use lf_core::id::{Id, SpeedId};
 use lf_core::journal::{
     CauseLink, CauseRef, Episode, EpisodeKind, Event, FlowRef, HoldingRef, Subject,
 };
@@ -55,6 +55,8 @@ pub enum Node {
     Episode(Episode),
     /// Действие игрока.
     Input(u32),
+    /// Источник скорости линии фронта.
+    Speed(SpeedId),
     /// Так задано сценарием.
     Initial,
     /// Причина уже показана выше.
@@ -234,6 +236,7 @@ impl Tree<'_> {
                 (Node::Episode(episode), links)
             }
             CauseRef::Input(id) => return Ok(leaf(Node::Input(id.0))),
+            CauseRef::Speed(id) => return Ok(leaf(Node::Speed(id))),
             CauseRef::Initial => return Ok(leaf(Node::Initial)),
         };
         let causes = links

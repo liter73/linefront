@@ -2,13 +2,14 @@
 
 use lf_core::date::SimDate;
 use lf_core::geo::Side;
+use serde::{Deserialize, Serialize};
 
 /// Сторона получает объект, когда контроль в её пользу больше.
 const TAKEN: f64 = 0.6;
 /// Владелец теряет уверенный контроль, когда поле в его пользу меньше.
 const LOST: f64 = 0.2;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SiteControl {
     /// Владелец, а у спорного объекта последний владелец.
     pub holder: Side,

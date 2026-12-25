@@ -296,8 +296,8 @@ impl<A: Asset> System<A> {
             .event(ctx.date, Phase::Open, kind, subject, vec![cause]);
         let grew = match kind {
             EventKind::FlowStarted => true,
-            EventKind::FlowStopped => false,
             EventKind::FlowChanged { from, to } => to > from,
+            _ => false,
         };
         let baseline = self.defs[id].amount.raw();
         let state = &mut self.flows[id.index()];

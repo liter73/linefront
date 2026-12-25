@@ -12,6 +12,8 @@ pub enum Phase {
     Logistics,
     Consumption,
     Close,
+    // Новые фазы дописываются в конец: номер варианта хранится в файлах. Порядок дня задаёт код.
+    Control,
 }
 
 impl Phase {
@@ -20,6 +22,7 @@ impl Phase {
             Self::Open => 0,
             Self::Logistics => 30,
             Self::Consumption => 40,
+            Self::Control => 55,
             Self::Close => 90,
         }
     }
