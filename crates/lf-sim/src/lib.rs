@@ -7,4 +7,4 @@ pub mod scenario;
 mod sim;
 mod system;
 
-pub use sim::{InputAction, PlayerInput, SimError, Simulation};
+pub use sim::{InputAction, PlayerInput, SECTIONS, SimError, Simulation};

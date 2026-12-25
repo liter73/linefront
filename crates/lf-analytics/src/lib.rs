@@ -1,0 +1,6 @@
+//! Чтение мира для экранов и отчётов. Ничего не рассчитывает и не меняет: причины берутся из
+//! журнала, который симуляция записала в момент расчёта.
+
+mod explain;
+
+pub use explain::{CauseNode, ExplainError, Explanation, Node, Part, explain};
