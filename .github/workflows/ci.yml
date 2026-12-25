@@ -36,3 +36,9 @@ jobs:
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Тесты
         run: cargo test --workspace --locked
+      - name: Поле контроля в WebAssembly
+        if: runner.os == 'Linux'
+        run: |
+          rustup target add wasm32-wasip1
+          cargo build --locked --release -p lf-spatial --example field_hash --no-default-features --target wasm32-wasip1
+          node --no-warnings tools/ci/run-wasi.mjs target/wasm32-wasip1/release/examples/field_hash.wasm

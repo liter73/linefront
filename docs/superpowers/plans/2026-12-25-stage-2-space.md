@@ -70,13 +70,13 @@
 
 ### Задача 2. Поле контроля
 
-**Файлы:** создать `crates/lf-spatial/src/{speed.rs,field.rs}`, `crates/lf-spatial/tests/{field.rs,golden.rs}`, `crates/lf-spatial/examples/{field_hash.rs,field_cost.rs}`; изменить `.github/workflows/check.yml`.
+**Файлы:** создать `crates/lf-spatial/src/{speed.rs,field.rs}`, `crates/lf-spatial/tests/{field.rs,golden.rs}`, `crates/lf-spatial/examples/{field_hash.rs,field_cost.rs}`; создать `tools/ci/run-wasi.mjs`; изменить `.github/workflows/ci.yml`.
 
 **Берёт:** `Grid`, `Ground`, `CellId`.
 
 **Даёт:**
-- `SpeedMap::new(&Grid)`, `set(CellId, f64)`, `get(CellId) -> f64`, км/день.
-- `ControlField::new(&Grid, &Ground, start: impl Fn(CellId) -> f64) -> Self`; `at(CellId) -> f64`; `day(&mut self, &Ground, &SpeedMap) -> FieldDay`; `encode() -> Vec<u8>`, `decode(&Grid, &[u8]) -> Result<Self, String>`.
+- `SpeedMap::new(&Grid)`, `add(CellId, f64)` прибавляет скорость ещё одного источника, `get(CellId) -> f64`, км/день.
+- `ControlField::new(&Grid, &Ground, start: impl Fn(CellId) -> f64) -> Self`; `at(CellId) -> f64`; `day(&mut self, &Ground, &SpeedMap) -> Result<FieldDay, FieldError>`: ошибка, если скорость больше 60 км/день или поле вышло за [−1, 1]; `encode() -> Vec<u8>`, `decode(&Grid, &[u8]) -> Result<Self, String>`.
 - `FieldDay { substeps: u32, used: UsedSpeed, at_edge: bool }`; `UsedSpeed::share(&self, impl Fn(CellId) -> f64) -> f64` в км².
 - Признак крейта `parallel` (включён): без него поле считается в одном потоке, нужен для WebAssembly.
 
@@ -86,7 +86,7 @@
 - [ ] Тест `edge_is_reported`: линия, дошедшая до края карты, даёт `at_edge`.
 - [ ] Запустить: все не проходят, потому что поля нет.
 - [ ] Реализовать. Блок считается, если в нём или в соседнем блоке есть 1 − C² ≥ 1e-4; остальные не трогаются, поток через их край равен нулю. Каждый блок читает неизменное состояние с рамкой в одну клетку и пишет в свой новый массив, поэтому порядок потоков не важен. Соседняя закрытая клетка в поперечной разности заменяется клеткой своего ряда.
-- [ ] CI собирает `field_hash` под `wasm32-unknown-unknown` без `parallel`, Node сверяет хеш с эталоном `golden_hash`.
+- [ ] CI собирает `field_hash` под `wasm32-wasip1` без `parallel` и запускает его в Node: программа сама сверяет хеш с эталоном `golden_hash`. Экспорт функции под `wasm32-unknown-unknown` потребовал бы `unsafe`, а он запрещён.
 - [ ] `field_cost` на карте 1792×1408 км записать в исследование преград. Цель: обычный день не дороже 12 мс на 4 потоках.
 - [ ] Коммит «Поле контроля».
 

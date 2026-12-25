@@ -41,6 +41,11 @@ define_id!(
     EpisodeId,
     /// Номер действия игрока.
     InputId,
+    StateId,
+    SiteId,
+    LinkId,
+    /// Источник скорости линии фронта.
+    SpeedId,
 );
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
