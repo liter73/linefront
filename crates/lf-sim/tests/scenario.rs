@@ -159,6 +159,6 @@ fn year_hash_is_the_same_on_every_platform() {
         .collect();
     assert_eq!(
         hash,
-        "da62c0d1973c16506d46eddee16a4fd5692f4dab1e647887a538cf2cec43c532"
+        "006a9595554a69f77be4df0633c4616bdc338aec1706a3da4f99995faaadaf6e"
     );
 }

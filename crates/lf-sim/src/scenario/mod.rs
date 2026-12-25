@@ -7,6 +7,7 @@ pub use parse::closest;
 use crate::flow::FlowDef;
 use lf_core::book::{Account, AccountKind, Asset, Book, BookError, BookKind, PostingKind};
 use lf_core::date::SimDate;
+use lf_core::history::Section;
 use lf_core::id::{CurrencyId, FlowId, GoodId, Id, PersonClassId, Table};
 use lf_core::num::Amount;
 use serde::{Deserialize, Serialize};
@@ -88,6 +89,35 @@ pub enum ScenarioError {
 }
 
 impl Scenario {
+    /// Имя раздела, под которым сценарий хранится в файле сохранения.
+    pub const SECTION: &'static str = "scenario";
+    const VERSION: u32 = 1;
+
+    pub fn to_section(&self) -> Section {
+        Section {
+            name: Self::SECTION.to_owned(),
+            version: Self::VERSION,
+            bytes: postcard::to_allocvec(self).expect("сценарий всегда можно записать"),
+        }
+    }
+
+    pub fn from_section(section: &Section) -> Result<Self, ScenarioError> {
+        let unreadable = |message: String| ScenarioError::File {
+            file: Self::SECTION.to_owned(),
+            message,
+        };
+        if section.version != Self::VERSION {
+            return Err(unreadable(format!(
+                "неизвестная версия {}",
+                section.version
+            )));
+        }
+        let scenario: Self =
+            postcard::from_bytes(&section.bytes).map_err(|e| unreadable(e.to_string()))?;
+        scenario.validate()?;
+        Ok(scenario)
+    }
+
     pub fn validate(&self) -> Result<(), ScenarioError> {
         let people = self.people.accounts.len();
         self.goods.validate(people)?;

@@ -20,8 +20,8 @@ pub enum Metric {
     Balance,
     /// Сколько поток передал за день.
     Done,
-    /// Сколько поток должен был передать.
-    Planned,
+    /// Сколько поток недодал против плана. Обычно ноль, поэтому хранится дешевле самого плана.
+    Short,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]

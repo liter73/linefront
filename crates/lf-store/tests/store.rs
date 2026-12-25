@@ -1,0 +1,367 @@
+use lf_core::book::BookKind;
+use lf_core::date::SimDate;
+use lf_core::history::{DayRecord, Hash, Metric, Section, SeriesKey};
+use lf_core::id::{EpisodeId, EventId, FlowId};
+use lf_core::journal::{
+    CauseLink, CauseRef, CauseRole, Episode, EpisodeKind, Event, EventKind, FlowRef, Subject,
+};
+use lf_core::phase::Phase;
+use lf_store::{Migrations, NewSave, SaveFile, Snapshot, StoreError};
+use std::path::{Path, PathBuf};
+
+const SERIES: usize = 300;
+
+fn start() -> SimDate {
+    SimDate::parse("1999-12-20").unwrap()
+}
+
+fn subject(index: u32) -> Subject {
+    Subject::Flow(FlowRef {
+        book: BookKind::Goods,
+        flow: FlowId(index),
+    })
+}
+
+fn key(index: usize) -> SeriesKey {
+    SeriesKey {
+        subject: subject(index as u32),
+        metric: Metric::Done,
+    }
+}
+
+fn value(date: SimDate, index: usize) -> i64 {
+    let day = i64::from(date.days() - start().days());
+    let index = index as i64;
+    day * index * if index % 2 == 0 { 1_000_003 } else { -7 }
+}
+
+fn row(date: SimDate) -> Vec<i64> {
+    (0..SERIES).map(|index| value(date, index)).collect()
+}
+
+fn section(date: SimDate) -> Section {
+    Section {
+        name: "world".to_owned(),
+        version: 1,
+        bytes: date.to_string().into_bytes(),
+    }
+}
+
+fn hashes(date: SimDate) -> Vec<(String, Hash)> {
+    let hash = *blake3::hash(&section(date).bytes).as_bytes();
+    vec![("world".to_owned(), hash)]
+}
+
+fn record(date: SimDate) -> DayRecord {
+    DayRecord {
+        date,
+        hashes: hashes(date),
+        events: Vec::new(),
+        closed: Vec::new(),
+        row: row(date),
+    }
+}
+
+fn create(path: &Path, replace: bool) -> Result<SaveFile, StoreError> {
+    let keys: Vec<SeriesKey> = (0..SERIES).map(key).collect();
+    let new = NewSave {
+        scenario: &Section {
+            name: "scenario".to_owned(),
+            version: 1,
+            bytes: b"scenario".to_vec(),
+        },
+        seed: u64::MAX,
+        snapshot: Snapshot {
+            date: start(),
+            sections: &[section(start())],
+            open_episodes: Vec::new(),
+        },
+        series: &keys,
+        row: &row(start()),
+        hashes: &hashes(start()),
+    };
+    SaveFile::create(path, &new, replace)
+}
+
+fn advance(file: &mut SaveFile, days: i32) {
+    let mut date = file.date();
+    for _ in 0..days {
+        date = date.next();
+        file.push_day(&record(date));
+    }
+    save(file, date, Vec::new());
+}
+
+fn save(file: &mut SaveFile, date: SimDate, open_episodes: Vec<&Episode>) {
+    file.checkpoint(&Snapshot {
+        date,
+        sections: &[section(date)],
+        open_episodes,
+    })
+    .unwrap();
+}
+
+fn plain() -> Migrations {
+    Migrations::default()
+        .with("world", &[])
+        .with("scenario", &[])
+}
+
+fn temp() -> (tempfile::TempDir, PathBuf) {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("мой мир.linefront");
+    (folder, path)
+}
+
+fn assert_series(file: &SaveFile, index: usize, from: SimDate, to: SimDate) {
+    let values = file.series(key(index), from, to).unwrap();
+    let expected: Vec<(SimDate, i64)> = (from.days()..=to.days())
+        .map(SimDate::from_days)
+        .map(|date| (date, value(date, index)))
+        .collect();
+    assert_eq!(values, expected);
+}
+
+#[test]
+fn series_survive_reopening_inside_a_block() {
+    let (_folder, path) = temp();
+    drop(create(&path, false).unwrap());
+    for days in [1, 13, 45, 7, 34] {
+        advance(&mut SaveFile::open(&path).unwrap(), days);
+    }
+    let file = SaveFile::open(&path).unwrap();
+    let end = start().add_days(100);
+    assert_eq!(file.date(), end);
+    assert_eq!(file.seed().unwrap(), u64::MAX);
+    for index in [0, 1, 255, 256, 299] {
+        assert_series(&file, index, start(), end);
+        assert_series(&file, index, start().add_days(40), start().add_days(41));
+    }
+    assert!(file.series(key(300), start(), end).unwrap().is_empty());
+    // Контрольные состояния: начальное и пять записей.
+    assert_eq!(file.check().unwrap(), 6);
+}
+
+#[test]
+fn days_after_last_checkpoint_are_not_half_written() {
+    let (_folder, path) = temp();
+    let mut file = create(&path, false).unwrap();
+    advance(&mut file, 10);
+    let saved = file.date();
+    for offset in 1..50 {
+        file.push_day(&record(saved.add_days(offset)));
+    }
+    drop(file);
+    let file = SaveFile::open(&path).unwrap();
+    assert_eq!(file.date(), saved);
+    assert_series(&file, 3, start(), saved);
+    let beyond = file.series(key(3), saved.next(), saved.add_days(60));
+    assert!(beyond.unwrap().is_empty());
+    assert!(file.day_hashes(saved.next()).unwrap().is_empty());
+}
+
+#[test]
+fn events_and_episodes_are_found_by_subject_and_period() {
+    let (_folder, path) = temp();
+    let mut file = create(&path, false).unwrap();
+    let day = |offset| start().add_days(offset);
+    let event = Event {
+        id: EventId(0),
+        date: day(2),
+        phase: Phase::Open,
+        kind: EventKind::FlowStopped,
+        subject: subject(1),
+        causes: vec![CauseLink {
+            source: CauseRef::Initial,
+            role: CauseRole::Trigger,
+            weight: 9,
+        }],
+    };
+    let open = Episode {
+        id: EpisodeId(0),
+        kind: EpisodeKind::FlowShortfall,
+        subject: subject(1),
+        opened: day(3),
+        closed: None,
+        integral: 10,
+        causes: Vec::new(),
+    };
+    file.push_day(&record(day(1)));
+    file.push_day(&DayRecord {
+        events: vec![event.clone()],
+        ..record(day(2))
+    });
+    file.push_day(&record(day(3)));
+    save(&mut file, day(3), vec![&open]);
+    assert_eq!(file.event(EventId(0)).unwrap(), Some(event.clone()));
+    assert_eq!(file.event(EventId(1)).unwrap(), None);
+    assert_eq!(file.open_episodes().unwrap(), std::slice::from_ref(&open));
+    assert_eq!(file.events_of(subject(1), day(2), day(2)).unwrap(), [event]);
+    assert!(
+        file.events_of(subject(1), day(3), day(9))
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        file.events_of(subject(2), day(0), day(9))
+            .unwrap()
+            .is_empty()
+    );
+
+    // Эпизод закрылся на пятый день: последний день нехватки — четвёртый.
+    let closed = Episode {
+        closed: Some(day(5)),
+        integral: 20,
+        ..open
+    };
+    file.push_day(&record(day(4)));
+    file.push_day(&DayRecord {
+        closed: vec![closed.clone()],
+        ..record(day(5))
+    });
+    save(&mut file, day(5), Vec::new());
+    assert!(file.open_episodes().unwrap().is_empty());
+    let found = |from, to| file.episodes_of(subject(1), day(from), day(to)).unwrap();
+    assert_eq!(found(4, 9), [closed]);
+    assert!(found(5, 9).is_empty());
+    assert!(found(0, 2).is_empty());
+}
+
+#[test]
+fn old_section_is_upgraded_step_by_step() {
+    let (_folder, path) = temp();
+    let file = create(&path, false).unwrap();
+    fn second(bytes: &[u8]) -> Result<Vec<u8>, String> {
+        Ok([bytes, b"-v2"].concat())
+    }
+    fn third(bytes: &[u8]) -> Result<Vec<u8>, String> {
+        Ok([bytes, b"-v3"].concat())
+    }
+    fn broken(_: &[u8]) -> Result<Vec<u8>, String> {
+        Err("нет поля".to_owned())
+    }
+    let sections = |m: &Migrations| file.sections(m);
+    let same = sections(&plain()).unwrap();
+    assert_eq!(
+        (same[0].version, &same[0].bytes[..]),
+        (1, &b"1999-12-20"[..])
+    );
+
+    let newer = Migrations::default().with("world", &[second, third]);
+    let upgraded = sections(&newer).unwrap();
+    assert_eq!(upgraded[0].version, 3);
+    assert_eq!(upgraded[0].bytes, b"1999-12-20-v2-v3");
+
+    let failing = Migrations::default().with("world", &[second, broken]);
+    let error = sections(&failing).unwrap_err();
+    assert!(
+        matches!(error, StoreError::Upgrade { from: 2, .. }),
+        "{error}"
+    );
+}
+
+#[test]
+fn newer_section_is_refused() {
+    let (_folder, path) = temp();
+    drop(create(&path, false).unwrap());
+    edit(&path, "UPDATE snapshot SET version = 7");
+    let error = SaveFile::open(&path)
+        .unwrap()
+        .sections(&plain())
+        .unwrap_err();
+    let text = error.to_string();
+    assert!(
+        text.contains("версию 7") && text.contains("Обновите"),
+        "{text}"
+    );
+}
+
+fn edit(path: &Path, sql: &str) {
+    rusqlite::Connection::open(path)
+        .unwrap()
+        .execute_batch(sql)
+        .unwrap();
+}
+
+#[test]
+fn unusable_files_are_told_apart() {
+    let (folder, path) = temp();
+    assert!(matches!(
+        SaveFile::open(&path),
+        Err(StoreError::NotFound(_))
+    ));
+
+    for (name, content) in [("empty", &b""[..]), ("text", &[b'x'; 5000][..])] {
+        let other = folder.path().join(name);
+        std::fs::write(&other, content).unwrap();
+        assert!(matches!(
+            SaveFile::open(&other),
+            Err(StoreError::NotASave(_))
+        ));
+        // Чужой файл не затирается даже с разрешением на замену.
+        assert!(matches!(create(&other, true), Err(StoreError::NotASave(_))));
+        assert_eq!(std::fs::read(&other).unwrap(), content);
+    }
+
+    drop(create(&path, false).unwrap());
+    edit(&path, "PRAGMA user_version = 9");
+    assert!(matches!(
+        SaveFile::open(&path),
+        Err(StoreError::TooNew { found: 9, .. })
+    ));
+}
+
+#[test]
+fn damaged_snapshot_is_noticed() {
+    let (_folder, path) = temp();
+    drop(create(&path, false).unwrap());
+    edit(&path, "UPDATE snapshot SET data = x'00112233'");
+    let file = SaveFile::open(&path).unwrap();
+    assert!(matches!(
+        file.sections(&plain()),
+        Err(StoreError::Corrupt(_))
+    ));
+    assert!(matches!(file.check(), Err(StoreError::Corrupt(_))));
+}
+
+#[test]
+fn truncated_file_is_noticed() {
+    let (_folder, path) = temp();
+    let mut file = create(&path, false).unwrap();
+    advance(&mut file, 60);
+    drop(file);
+    let bytes = std::fs::read(&path).unwrap();
+    std::fs::write(&path, &bytes[..bytes.len() / 2]).unwrap();
+    let result = SaveFile::open(&path).and_then(|file| file.check().map(|_| ()));
+    assert!(matches!(result, Err(StoreError::Corrupt(_))), "{result:?}");
+}
+
+#[test]
+fn existing_save_is_replaced_only_on_request() {
+    let (folder, path) = temp();
+    let mut file = create(&path, false).unwrap();
+    advance(&mut file, 5);
+    drop(file);
+    assert!(matches!(create(&path, false), Err(StoreError::Exists(_))));
+    assert_eq!(SaveFile::open(&path).unwrap().date(), start().add_days(5));
+    assert_eq!(create(&path, true).unwrap().date(), start());
+    // Черновиков рядом не осталось.
+    assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 1);
+}
+
+#[test]
+fn two_writers_do_not_overwrite_each_other() {
+    let (_folder, path) = temp();
+    let mut first = create(&path, false).unwrap();
+    let mut second = SaveFile::open(&path).unwrap();
+    advance(&mut first, 3);
+    let date = start().next();
+    second.push_day(&record(date));
+    let error = second.checkpoint(&Snapshot {
+        date,
+        sections: &[section(date)],
+        open_episodes: Vec::new(),
+    });
+    assert!(matches!(error, Err(StoreError::ChangedOutside { .. })));
+    assert_eq!(SaveFile::open(&path).unwrap().date(), start().add_days(3));
+}
