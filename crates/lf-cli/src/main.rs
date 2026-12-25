@@ -2,7 +2,7 @@ use clap::error::{ContextKind, ErrorKind};
 use clap::{ArgAction, Parser, Subcommand};
 use lf_cli::render;
 use lf_cli::session::{Session, SessionError, read_scenario_folder};
-use lf_core::book::{Asset, BookKind};
+use lf_core::book::{AccountKind, Asset, BookKind};
 use lf_core::date::SimDate;
 use lf_core::history::{Hash, combined_hash};
 use lf_core::id::Id;
@@ -365,12 +365,17 @@ fn inspect(session: &Session) {
         rows(Confidence::Assumption)
     );
 
-    let mut lines = Vec::new();
-    balances(&scenario.goods, session, &mut lines);
-    balances(&scenario.money, session, &mut lines);
-    balances(&scenario.people, session, &mut lines);
-    println!("\nОстатки:");
-    print_list(&lines);
+    for (title, kind) in [
+        ("Остатки", AccountKind::Internal),
+        ("Внешние счета, итог обмена с миром", AccountKind::Boundary),
+    ] {
+        let mut lines = Vec::new();
+        balances(&scenario.goods, session, kind, &mut lines);
+        balances(&scenario.money, session, kind, &mut lines);
+        balances(&scenario.people, session, kind, &mut lines);
+        println!("\n{title}:");
+        print_list(&lines);
+    }
 
     let deficits: Vec<String> = sim
         .open_episodes()
@@ -395,7 +400,12 @@ fn inspect(session: &Session) {
     );
 }
 
-fn balances<A: Asset>(setup: &BookSetup<A>, session: &Session, lines: &mut Vec<String>) {
+fn balances<A: Asset>(
+    setup: &BookSetup<A>,
+    session: &Session,
+    kind: AccountKind,
+    lines: &mut Vec<String>,
+) {
     let mut held: Vec<(A::Account, A)> = setup
         .opening
         .iter()
@@ -408,6 +418,7 @@ fn balances<A: Asset>(setup: &BookSetup<A>, session: &Session, lines: &mut Vec<S
                 .filter_map(|(_, f)| f.to.map(|to| (to, f.asset))),
         )
         .collect();
+    held.retain(|(account, _)| setup.accounts[*account].kind == kind);
     held.sort_unstable();
     held.dedup();
     for (account, asset) in held {
@@ -415,11 +426,17 @@ fn balances<A: Asset>(setup: &BookSetup<A>, session: &Session, lines: &mut Vec<S
         let raw = session
             .sim
             .balance(A::BOOK, account.index() as u32, asset.index() as u32);
+        // Внешний счёт отдаёт миру своё, поэтому минус на нём означает поступление в мир.
+        let (note, shown) = match (kind, raw) {
+            (AccountKind::Internal, _) => ("", i128::from(raw)),
+            (AccountKind::Boundary, ..=0) => ("поступило в мир ", -i128::from(raw)),
+            (AccountKind::Boundary, _) => ("ушло из мира ", i128::from(raw)),
+        };
         lines.push(format!(
-            "{}, {}: {} {}",
+            "{}, {}: {note}{} {}",
             setup.accounts[account].name,
             info.name,
-            format_scaled(i128::from(raw), A::Amount::DECIMALS),
+            format_scaled(shown, A::Amount::DECIMALS),
             info.unit
         ));
     }

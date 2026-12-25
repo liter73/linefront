@@ -73,6 +73,12 @@ fn whole_story_from_new_to_verify() {
     ok(at, &["run", FILE, "--days", "60"]);
     let text = ok(at, &["inspect", FILE]);
     assert!(text.contains("прошло дней: 120"), "{text}");
+    // Внешний счёт уходит в минус по устройству модели, человеку это показывают как обмен.
+    assert!(
+        text.contains("Внешний рынок, Топливо: поступило в мир"),
+        "{text}"
+    );
+    assert!(!text.contains('−'), "{text}");
     assert!(
         text.contains("нехватка на счёте «Город Б», Топливо"),
         "{text}"
