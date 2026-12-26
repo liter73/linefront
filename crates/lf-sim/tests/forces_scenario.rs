@@ -144,7 +144,7 @@ fn opening_matches_shares() {
 fn forces_survive_the_save_section() {
     let scenario = scenario();
     let section = scenario.to_section();
-    assert_eq!(section.version, 3);
+    assert_eq!(section.version, 4);
     assert_eq!(Scenario::from_section(&section).unwrap(), scenario);
     let numbers = scenario
         .provenance
@@ -152,12 +152,13 @@ fn forces_survive_the_save_section() {
         .find(|entry| entry.table == "scenario.toml");
     assert!(numbers.is_some(), "у чисел главного файла есть источник");
 
+    // Файл до войск получает две пустые части: войска и командование.
     let plain = Scenario::from_files(&scenario_files("core-ledger")).unwrap();
-    assert!(plain.forces.is_none());
+    assert!(plain.forces.is_none() && plain.command.is_none());
     let bytes = plain.to_section().bytes;
-    let (none, old) = bytes.split_last().unwrap();
-    assert_eq!(*none, 0);
-    assert_eq!(Scenario::upgrade_from_2(old).unwrap(), bytes);
+    let old = bytes.strip_suffix(&[0, 0]).unwrap();
+    let forces = Scenario::upgrade_from_2(old).unwrap();
+    assert_eq!(Scenario::upgrade_from_3(&forces).unwrap(), bytes);
 }
 
 #[test]
