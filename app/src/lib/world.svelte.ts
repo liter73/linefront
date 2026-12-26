@@ -31,13 +31,18 @@ export class World {
   stopping = $state(false);
   problem = $state<string | null>(null);
 
-  #wanted: Day | null = null;
+  /** Какой день и день сравнения просили последними. Пока ответ в пути, показаны ещё прежние. */
+  #date: Day;
+  #since: Day;
   #loading: Promise<void> | null = null;
+  /** Номер показа. По нему показ, ждавший своего срока, узнаёт, что после паузы начат новый. */
+  #run = 0;
 
   private constructor(info: WorldInfo, map: BaseMap, heights: Int16Array, day: DayView) {
     [this.name, this.first, this.last] = [info.name, info.first, info.last];
     [this.map, this.heights] = [map, heights];
     [this.day, this.base, this.opening] = [day, day, day.control];
+    this.#date = this.#since = day.date;
   }
 
   static async load(info: WorldInfo): Promise<World> {
@@ -60,9 +65,14 @@ export class World {
 
   /** Показывает день. Если просьбы идут быстрее ответов, промежуточные дни пропускаются. */
   show(date: Day): Promise<void> {
-    this.#wanted = Math.min(Math.max(Math.round(date), this.first), this.last);
-    this.#loading ??= this.#attempt(() => this.#load()).finally(() => (this.#loading = null));
-    return this.#loading;
+    this.#date = Math.min(Math.max(Math.round(date), this.first), this.last);
+    return this.#refresh();
+  }
+
+  /** Делает днём сравнения показанный день или первый день мира. */
+  compare(date: Day): Promise<void> {
+    this.#since = date;
+    return this.#refresh();
   }
 
   /** Отказ программы виден на экране, а не теряется. */
@@ -72,51 +82,58 @@ export class World {
     } catch (error) {
       this.pause();
       this.problem = sentence(String(error));
+      [this.#date, this.#since] = [this.day.date, this.base.date];
     }
   }
 
-  async #load(): Promise<void> {
-    while (this.#wanted !== null) {
-      const next = this.#wanted;
-      this.#wanted = null;
-      if (next !== this.day.date) this.day = await desk.day(next, this.base.date);
-    }
+  #outdated(): boolean {
+    return this.#date !== this.day.date || this.#since !== this.base.date;
   }
 
-  /** Делает днём сравнения показанный день или первый день мира. */
-  async compare(date: Day): Promise<void> {
-    await this.#loading;
-    await this.#attempt(async () => {
-      const base = await desk.day(date, date);
-      const { date: shown } = this.day;
-      this.day = shown === date ? base : await desk.day(shown, date);
-      this.base = base;
+  #refresh(): Promise<void> {
+    this.#loading ??= this.#attempt(() => this.#load()).then(() => {
+      this.#loading = null;
+      // Просьба могла прийти, когда чтение уже закончилось.
+      if (this.#outdated()) return this.#refresh();
     });
+    return this.#loading;
+  }
+
+  /** Показанный день и день сравнения меняются вместе: перемены посчитаны именно между ними. */
+  async #load(): Promise<void> {
+    while (this.#outdated()) {
+      const [date, since] = [this.#date, this.#since];
+      const base = since === this.base.date ? this.base : await desk.day(since, since);
+      const day = date === since ? base : await desk.day(date, since);
+      [this.day, this.base] = [day, base];
+    }
   }
 
   async play(): Promise<void> {
     if (this.playing) return;
     this.playing = true;
+    const run = ++this.#run;
+    const going = () => this.playing && this.#run === run;
     // Нажатие в последний день повторяет всё с начала.
     if (this.day.date === this.last) await this.show(this.first);
     let due = performance.now();
-    while (this.playing && this.day.date < this.last) {
+    while (going() && this.day.date < this.last) {
       const interval = 1000 / this.speed;
       due += interval;
       await sleep(due - performance.now());
       // Если показ не успевает, дни пропускаются: скорость времени важнее каждого кадра.
       const late = Math.max(0, Math.floor((performance.now() - due) / interval));
       due += late * interval;
-      if (this.playing) await this.show(this.day.date + 1 + late);
+      if (going()) await this.show(this.day.date + 1 + late);
     }
-    this.playing = false;
+    if (this.#run === run) this.playing = false;
   }
 
   pause(): void {
     this.playing = false;
   }
 
-  /** Считает мир дальше, показывая каждый посчитанный кусок. */
+  /** Считает мир дальше. Новые дни показывает, пока человек смотрит на последний. */
   async count(days: number): Promise<void> {
     if (this.goal !== null) return;
     this.pause();
@@ -126,10 +143,10 @@ export class World {
     this.goal = goal;
     await this.#attempt(async () => {
       while (!this.stopping && this.last < goal) {
-        const following = this.day.date === this.last;
+        const known = this.last;
         const last = await desk.advance(goal);
-        await this.#read(this.last + 1, last);
-        if (following) await this.show(last);
+        await this.#read(known + 1, last);
+        if (this.#date === known) await this.show(last);
       }
     });
     this.goal = null;

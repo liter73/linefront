@@ -254,6 +254,33 @@ test("без видеокарты окно объясняет, что случи
   await expect(page.getByRole("alert")).toBeHidden();
 });
 
+test("после сбоя видеокарты карта рисуется такой же", async ({ page, bridge: _ }) => {
+  await create(page, /Два берега/);
+  await count(page, "30 дней");
+  await button(page, "Слои").click();
+  await page.getByLabel("Дороги", { exact: true }).uncheck();
+  await button(page, "Слои").click();
+  const before = await picture(page);
+  // То же браузер сообщает, когда перезапустился драйвер или компьютер проснулся.
+  await page.evaluate(async () => {
+    const canvas = document.querySelector<HTMLCanvasElement>("canvas.maplibregl-canvas")!;
+    const lose = canvas.getContext("webgl2")!.getExtension("WEBGL_lose_context")!;
+    const heard = (name: string) =>
+      new Promise((done) => canvas.addEventListener(name, done, { once: true }));
+    const lost = heard("webglcontextlost");
+    lose.loseContext();
+    await lost;
+    // Вернуть рисование можно, только когда о потере узнали все.
+    await new Promise((done) => setTimeout(done, 200));
+    const restored = heard("webglcontextrestored");
+    lose.restoreContext();
+    await restored;
+  });
+  await expect(async () => {
+    expect((await picture(page)).equals(before)).toBe(true);
+  }).toPass({ timeout: 10_000 });
+});
+
 for (const [width, height] of [[1280, 720], [1920, 1080]] as const) {
   test(`настоящая карта помещается в окно ${width}×${height}`, async ({ page, bridge: _ }) => {
     await page.setViewportSize({ width, height });

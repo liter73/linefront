@@ -214,17 +214,22 @@ impl Desk {
             .map(|file| folder.join(file))
             .find(|path| !path.exists());
         let path = free.expect("свободное имя найдётся");
-        let session = Session::create(&path, &files, 1, false)?;
-        self.show(path, session)
+        self.show(path, |path| Session::create(path, &files, 1, false))
     }
 
     fn open(&self, path: PathBuf) -> Result<WorldInfo, DeskError> {
-        let session = Session::open(&path)?;
-        self.show(path, session)
+        self.show(path, Session::open)
     }
 
     /// Делает мир открытым. Мир без карты показать нельзя, прежний при этом остаётся.
-    fn show(&self, path: PathBuf, session: Session) -> Result<WorldInfo, DeskError> {
+    fn show(
+        &self,
+        path: PathBuf,
+        start: impl FnOnce(&Path) -> Result<Session, SessionError>,
+    ) -> Result<WorldInfo, DeskError> {
+        // Прежний мир мог не дописать последний кусок счёта. Тот же файл без него устарел бы сразу.
+        let mut open = self.open.lock().expect("ошибка счёта закрывает мир");
+        let session = start(&path)?;
         if session.scenario.world.is_none() {
             return Err(FrontError::NoMap.into());
         }
@@ -234,7 +239,7 @@ impl Desk {
             first: session.file.start()?,
             last: session.file.date(),
         };
-        *self.open.lock().expect("ошибка счёта закрывает мир") = Some(session);
+        *open = Some(session);
         Ok(info)
     }
 }
@@ -281,5 +286,25 @@ mod tests {
             Err(DeskError::Nothing)
         ));
         assert_eq!(desk.worlds().unwrap().len(), 1, "файл мира цел");
+    }
+
+    #[test]
+    fn opening_waits_until_the_last_piece_is_written() {
+        let folder = tempfile::tempdir().unwrap();
+        let desk = Desk::new(folder.path().to_owned());
+        let world = desk.create("two-banks").unwrap();
+        let (counting, started) = std::sync::mpsc::channel();
+        let slow = |session: &mut Session| {
+            counting.send(()).unwrap();
+            std::thread::sleep(Duration::from_millis(100));
+            Ok(session.advance(3)?)
+        };
+        std::thread::scope(|threads| {
+            threads.spawn(|| desk.with(slow).unwrap());
+            started.recv().unwrap();
+            let again = desk.open(world.path).unwrap();
+            assert_eq!(again.last, world.first.add_days(3));
+        });
+        desk.with(|session| Ok(session.advance(1)?)).unwrap();
     }
 }

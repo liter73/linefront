@@ -25,11 +25,14 @@
     base: ["base"],
   };
 
-  let ready = $state(false);
+  /** Сколько раз карта подготовлена к рисованию: после сбоя видеокарты она готовится заново. */
+  let prepared = $state(0);
   /** Карта ещё рисуется или движется. */
   let busy = $state(true);
   let map: maplibre.Map;
   let ground: Ground;
+  /** Кто держит объекты на уже нарисованной карте. */
+  let shown: number[] = [];
 
   function create(container: HTMLDivElement) {
     return untrack(() => {
@@ -72,7 +75,8 @@
       for (const [name, image] of icons()) map.addImage(name, image, { sdf: true });
       map.on("style.load", () => {
         map.addLayer(ground as unknown as LayerSpecification, "regions");
-        ready = true;
+        shown = [];
+        prepared += 1;
       });
       map.on("render", () => (busy = true));
       map.on("idle", () => (busy = false));
@@ -87,7 +91,7 @@
 
   /** Объект под указателем. Попадать точно в кружок не обязательно. */
   function siteAt({ point }: MapMouseEvent): number | null {
-    if (!ready || !view.layers.sites) return null;
+    if (!prepared || !view.layers.sites) return null;
     for (const reach of [1, 7]) {
       const [x, y] = [point.x, point.y];
       const box: [[number, number], [number, number]] = [
@@ -101,7 +105,7 @@
   }
 
   $effect(() => {
-    if (!ready) return;
+    if (!prepared) return;
     const { day, base } = world;
     ground.show(day.field, base.field);
     const source = (name: string) => map.getSource(name) as GeoJSONSource;
@@ -110,9 +114,8 @@
     source("base").setData(day === base ? nothing : lines(base.line));
   });
 
-  let shown: number[] = [];
   $effect(() => {
-    if (!ready) return;
+    if (!prepared) return;
     world.day.control.forEach((control, id) => {
       if (shown[id] !== control) map.setFeatureState({ source: "sites", id }, { control });
     });
@@ -120,7 +123,7 @@
   });
 
   $effect(() => {
-    if (!ready) return;
+    if (!prepared) return;
     for (const [name, parts] of Object.entries(PARTS)) {
       const visibility = view.layers[name as LayerName] ? "visible" : "none";
       for (const part of parts) map.setLayoutProperty(part, "visibility", visibility);
@@ -129,7 +132,7 @@
   });
 
   $effect(() => {
-    if (!ready) return;
+    if (!prepared) return;
     const filter = ["==", ["id"], world.site ?? -1] as unknown as maplibre.FilterSpecification;
     map.setFilter("picked", filter);
     map.setFilter("picked-dot", filter);
