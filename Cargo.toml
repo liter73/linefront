@@ -13,6 +13,7 @@ publish = false
 [workspace.dependencies]
 lf-analytics = { path = "crates/lf-analytics" }
 lf-core = { path = "crates/lf-core" }
+lf-military = { path = "crates/lf-military" }
 lf-session = { path = "crates/lf-session" }
 lf-sim = { path = "crates/lf-sim" }
 lf-spatial = { path = "crates/lf-spatial" }

@@ -1853,6 +1853,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "lf-military"
+version = "0.1.0"
+dependencies = [
+ "lf-core",
+ "proptest",
+ "serde",
+ "thiserror 2.0.24",
+]
+
+[[package]]
 name = "lf-session"
 version = "0.1.0"
 dependencies = [
