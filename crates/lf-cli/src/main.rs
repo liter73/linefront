@@ -14,7 +14,8 @@ use lf_session::{Session, SessionError, read_scenario_folder};
 use lf_sim::scenario::{BookSetup, Scenario, closest};
 use lf_sim::{Forces, InputAction, Space};
 use lf_store::StoreError;
-use std::io::IsTerminal;
+use std::fmt::Arguments;
+use std::io::{IsTerminal, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -193,21 +194,34 @@ enum Command {
 fn main() -> ExitCode {
     let cli = match Cli::try_parse() {
         Ok(cli) => cli,
-        Err(error) if !error.use_stderr() => {
-            print!("{error}");
-            return ExitCode::SUCCESS;
-        }
+        Err(error) if !error.use_stderr() => return finish(show(format_args!("{error}"))),
         Err(error) => {
             eprintln!("{}", argument_error(&error));
             return ExitCode::from(2);
         }
     };
-    match execute(cli.command) {
+    finish(execute(cli.command))
+}
+
+fn finish(result: Result<(), CliError>) -> ExitCode {
+    match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("Ошибка: {error}");
             ExitCode::FAILURE
         }
+    }
+}
+
+/// Печатает ответ. Читатель вправе закрыть вывод, не дочитав, как делает `head`: это не ошибка.
+fn show(text: Arguments<'_>) -> Result<(), CliError> {
+    let mut out = std::io::stdout().lock();
+    match out.write_fmt(text).and_then(|()| out.flush()) {
+        Err(source) if source.kind() != std::io::ErrorKind::BrokenPipe => Err(CliError::Write {
+            path: "ответ".to_owned(),
+            source,
+        }),
+        _ => Ok(()),
     }
 }
 
@@ -253,19 +267,19 @@ fn execute(command: Command) -> Result<(), CliError> {
         } => {
             let files = read_scenario_folder(&scenario)?;
             let session = Session::create(&out, &files, seed, force)?;
-            println!(
-                "Создан мир «{}» на {}, seed {seed}: {}",
+            show(format_args!(
+                "Создан мир «{}» на {}, seed {seed}: {}\n",
                 session.scenario.name,
                 session.sim.date(),
                 out.display()
-            );
+            ))?;
             let coverage = session.sim.space().map(Space::coverage);
             if let Some(text) = coverage.and_then(render::coverage_text) {
-                println!("{text}");
+                show(format_args!("{text}\n"))?;
             }
             let world = session.scenario.world.as_ref();
             if let Some(text) = world.and_then(front::stillness) {
-                println!("{text}");
+                show(format_args!("{text}\n"))?;
             }
         }
         Command::Run { file, days } => {
@@ -281,17 +295,25 @@ fn execute(command: Command) -> Result<(), CliError> {
             if watched {
                 eprintln!();
             }
-            println!("Посчитано дней: {days}, {from} → {}", session.sim.date());
+            show(format_args!(
+                "Посчитано дней: {days}, {from} → {}\n",
+                session.sim.date()
+            ))?;
             let deficits = session
                 .sim
                 .open_episodes()
                 .filter(|episode| episode.kind == EpisodeKind::AccountDeficit);
             let count = deficits.count();
             if count > 0 {
-                println!("Счетов с нехваткой: {count}. Подробнее: linefront inspect");
+                show(format_args!(
+                    "Счетов с нехваткой: {count}. Подробнее: linefront inspect\n"
+                ))?;
             }
         }
-        Command::Inspect { file } => print!("{}", render::overview_text(&Session::open(&file)?)?),
+        Command::Inspect { file } => show(format_args!(
+            "{}",
+            render::overview_text(&Session::open(&file)?)?
+        ))?,
         Command::Explain {
             file,
             subject,
@@ -316,7 +338,7 @@ fn execute(command: Command) -> Result<(), CliError> {
                 let found = explain(file, scenario, sim.forces(), holding, from, to)?;
                 render::explanation(&session, &found)
             };
-            print!("{text}");
+            show(format_args!("{text}"))?;
         }
         Command::Front {
             file,
@@ -329,17 +351,17 @@ fn execute(command: Command) -> Result<(), CliError> {
             let date = date.unwrap_or(file.date());
             let view = front::look(file, scenario, date)?;
             let change = since.map(|since| front::change(file, scenario, since, date));
-            print!(
+            show(format_args!(
                 "{}",
                 render::front_text(&session, &view, change.transpose()?.as_ref())
-            );
+            ))?;
             if let Some(path) = geojson {
                 let text = render::front_geojson(scenario, &view);
                 std::fs::write(&path, text).map_err(|source| CliError::Write {
                     path: path.display().to_string(),
                     source,
                 })?;
-                println!("\nЛиния записана: {}", path.display());
+                show(format_args!("\nЛиния записана: {}\n", path.display()))?;
             }
         }
         Command::Forces {
@@ -365,7 +387,7 @@ fn execute(command: Command) -> Result<(), CliError> {
                 let only = only.map(StateId::from_index);
                 render::forces_text(scenario, forces, &rows, date, only)
             };
-            print!("{text}");
+            show(format_args!("{text}"))?;
         }
         Command::Orders { file, unit, since } => {
             let session = Session::open(&file)?;
@@ -376,10 +398,10 @@ fn execute(command: Command) -> Result<(), CliError> {
                 unit.is_none_or(|unit| story.touches(unit))
                     && since.is_none_or(|since| story.date >= since)
             });
-            print!(
+            show(format_args!(
                 "{}",
                 render::orders_text(&session, &found, since.is_some())?
-            );
+            ))?;
         }
         Command::Input {
             file,
@@ -396,13 +418,18 @@ fn execute(command: Command) -> Result<(), CliError> {
             };
             session.queue(action)?;
             if let Some(input) = session.sim.inputs().last() {
-                println!("Записано: {}", render::input_text(&session.scenario, input));
+                show(format_args!(
+                    "Записано: {}\n",
+                    render::input_text(&session.scenario, input)
+                ))?;
             }
         }
         Command::Verify { file, replay } => {
             let session = Session::open(&file)?;
             let snapshots = session.check()?;
-            println!("Файл цел, проверено контрольных состояний: {snapshots}");
+            show(format_args!(
+                "Файл цел, проверено контрольных состояний: {snapshots}\n"
+            ))?;
             if replay {
                 let report = session.replay()?;
                 if let Some((date, sections)) = report.mismatch {
@@ -411,10 +438,10 @@ fn execute(command: Command) -> Result<(), CliError> {
                         sections.join(", ")
                     )));
                 }
-                println!(
-                    "Мир посчитан заново, дней: {}. Все хеши совпали",
+                show(format_args!(
+                    "Мир посчитан заново, дней: {}. Все хеши совпали\n",
                     report.days
-                );
+                ))?;
             }
         }
     }

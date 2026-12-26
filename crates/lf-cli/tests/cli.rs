@@ -36,6 +36,27 @@ fn world() -> (tempfile::TempDir, String) {
     (folder, scenario.to_str().unwrap().to_owned())
 }
 
+/// `head` закрывает вывод, не дочитав до конца. Для программы это не ошибка, а посчитанное остаётся
+/// в файле.
+#[test]
+fn a_closed_output_is_not_an_error() {
+    let (folder, scenario) = world();
+    let at = folder.path();
+    let new = ["new", "--scenario", &scenario, "--out", FILE];
+    let run = ["run", FILE, "--days", "3"];
+    for args in [&["--help"][..], &new, &run, &["inspect", FILE]] {
+        let (reader, writer) = std::io::pipe().unwrap();
+        drop(reader);
+        let mut command = Command::new(env!("CARGO_BIN_EXE_linefront"));
+        let output = command.current_dir(at).args(args).stdout(writer).output();
+        let output = output.unwrap();
+        let errors = String::from_utf8(output.stderr).unwrap();
+        assert!(output.status.success(), "{args:?}: {errors}");
+        assert!(!errors.contains("panicked"), "{args:?}: {errors}");
+    }
+    ok(at, &["verify", FILE, "--replay"]);
+}
+
 #[test]
 fn whole_story_from_new_to_verify() {
     let (folder, scenario) = world();
