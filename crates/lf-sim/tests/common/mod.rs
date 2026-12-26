@@ -18,10 +18,11 @@ pub fn scenario_files(name: &str) -> Files {
     let folder = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../data/scenarios")
         .join(name);
-    std::fs::read_dir(folder)
-        .unwrap()
-        .map(|entry| {
-            let path = entry.unwrap().path();
+    let paths = std::fs::read_dir(folder).unwrap();
+    let paths = paths.map(|entry| entry.unwrap().path());
+    paths
+        .filter(|path| path.extension().unwrap() != "md")
+        .map(|path| {
             let name = path.file_name().unwrap().to_str().unwrap().to_owned();
             (name, std::fs::read(path).unwrap())
         })

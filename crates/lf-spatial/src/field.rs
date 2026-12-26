@@ -1,8 +1,9 @@
 //! Поле контроля: шаг уравнения из docs/SIMULATION_RULES.md, раздел 5.
 //!
-//! Считаются только блоки рядом со спорной зоной. Поток через край остальных равен нулю, поэтому
-//! площадь сохраняется точно. Каждый блок читает неизменное состояние и пишет свой новый массив,
-//! так что порядок потоков не влияет на результат.
+//! Считаются только блоки, рядом с которыми есть и спорная зона, и скорость: где никто не давит,
+//! линия стоит. Поток через край остальных равен нулю, поэтому площадь сохраняется точно. Каждый
+//! блок читает неизменное состояние и пишет свой новый массив, так что порядок потоков не влияет
+//! на результат.
 
 use crate::threads::{for_each, map};
 use crate::{Grid, Ground, SpeedMap, UsedSpeed};
@@ -15,7 +16,7 @@ pub(crate) const W: f64 = 3.0;
 /// Там, где 1 − C² меньше, скорость не действует: иначе растёт шум округления и линия
 /// разгоняется сама.
 const CUTOFF: f64 = 1e-4;
-/// Наименьший коэффициент, который удерживает ширину зоны, км²/день.
+/// Наименьший коэффициент, который удерживает ширину зоны рядом с движущейся линией, км²/день.
 const MIN_SPREAD: f64 = 0.25;
 /// Наибольшее произведение коэффициента на шаг времени, при котором расчёт устойчив с запасом.
 const STEP: f64 = 0.2;
@@ -53,7 +54,9 @@ pub struct ControlField {
     values: Vec<f64>,
     /// Состояние следующего подшага. Для блоков, которые не считаются, совпадает с `values`.
     next: Vec<f64>,
-    active: Vec<bool>,
+    /// Коэффициент, который удерживает ширину зоны, по блокам, км²/день. Ноль значит, что блок
+    /// сегодня не считается.
+    spread: Vec<f64>,
 }
 
 struct Job<'a> {
@@ -90,7 +93,7 @@ impl ControlField {
             theatre: grid.theatre(),
             next: values.clone(),
             values,
-            active: vec![false; grid.theatre().tiles()],
+            spread: vec![0.0; grid.theatre().tiles()],
         }
     }
 
@@ -105,15 +108,13 @@ impl ControlField {
     }
 
     pub(crate) fn tiles(&self) -> usize {
-        self.active.len()
+        self.spread.len()
     }
 
     /// Считает один день. После `OutOfRange` состояние испорчено.
     pub fn day(&mut self, ground: &Ground, speed: &SpeedMap) -> Result<FieldDay, FieldError> {
-        self.choose_active();
-        let fastest = self.fastest(speed)?;
-        let spread = (fastest * W).max(MIN_SPREAD);
-        let substeps = (spread / STEP).ceil();
+        self.choose_active(speed)?;
+        let substeps = (self.spread.iter().copied().fold(0.0, f64::max) / STEP).ceil();
         let dt = 1.0 / substeps;
 
         let mut used: Vec<Option<Box<[f64]>>> = self
@@ -130,7 +131,7 @@ impl ControlField {
             let jobs = next
                 .chunks_mut(TILE_CELLS)
                 .enumerate()
-                .filter(|(tile, _)| this.active[*tile])
+                .filter(|(tile, _)| this.spread[*tile] > 0.0)
                 .zip(used.iter_mut().zip(&mut broken))
                 .map(|((tile, out), (used, broken))| Job {
                     tile,
@@ -139,7 +140,7 @@ impl ControlField {
                     broken,
                 })
                 .collect();
-            for_each(jobs, |job| this.step(job, ground, speed, spread, dt));
+            for_each(jobs, |job| this.step(job, ground, speed, dt));
             self.next = std::mem::replace(&mut self.values, next);
         }
         if let Some((tile, _)) = self.active_tiles().zip(&broken).find(|(_, bad)| **bad) {
@@ -152,25 +153,45 @@ impl ControlField {
         })
     }
 
-    /// Выбирает блоки со спорной зоной и их соседей.
-    fn choose_active(&mut self) {
+    /// Выбирает блоки, рядом с которыми есть и спорная зона, и скорость, и коэффициент каждого.
+    fn choose_active(&mut self, speed: &SpeedMap) -> Result<(), FieldError> {
         let hot: Vec<bool> = self
             .values
             .chunks(TILE_CELLS)
             .map(|tile| tile.iter().any(|c| 1.0 - c * c >= CUTOFF))
             .collect();
+        let near: Vec<bool> = (0..hot.len())
+            .map(|tile| self.around(tile).any(|tile| hot[tile]))
+            .collect();
+        let mut fastest = vec![0.0; hot.len()];
+        for tile in (0..hot.len()).filter(|tile| near[*tile]) {
+            for km_per_day in speed.tile(tile).into_iter().flatten() {
+                if !within(*km_per_day, MAX_LINE_SPEED) {
+                    let km_per_day = *km_per_day;
+                    return Err(FieldError::TooFast { km_per_day });
+                }
+                fastest[tile] = km_per_day.abs().max(fastest[tile]);
+            }
+        }
         for tile in 0..hot.len() {
-            let active = self.around(tile).any(|tile| hot[tile]);
-            if self.active[tile] && !active {
+            let around = self.around(tile).map(|tile| fastest[tile]);
+            let fastest = around.fold(0.0, f64::max);
+            let spread = if near[tile] && fastest > 0.0 {
+                (fastest * W).max(MIN_SPREAD)
+            } else {
+                0.0
+            };
+            if self.spread[tile] > 0.0 && spread == 0.0 {
                 let cells = tile * TILE_CELLS..(tile + 1) * TILE_CELLS;
                 self.next[cells.clone()].copy_from_slice(&self.values[cells]);
             }
-            self.active[tile] = active;
+            self.spread[tile] = spread;
         }
+        Ok(())
     }
 
     fn active_tiles(&self) -> impl Iterator<Item = usize> {
-        (0..self.active.len()).filter(|tile| self.active[*tile])
+        (0..self.spread.len()).filter(|tile| self.spread[*tile] > 0.0)
     }
 
     /// Блок и до восьми его соседей.
@@ -180,20 +201,6 @@ impl ControlField {
         let columns = x.saturating_sub(1)..=(x + 1).min(self.tiles_x() - 1);
         let width = self.tiles_x();
         rows.flat_map(move |y| columns.clone().map(move |x| y * width + x))
-    }
-
-    fn fastest(&self, speed: &SpeedMap) -> Result<f64, FieldError> {
-        let mut fastest = 0.0;
-        for tile in self.active_tiles() {
-            for km_per_day in speed.tile(tile).into_iter().flatten() {
-                if !within(*km_per_day, MAX_LINE_SPEED) {
-                    let km_per_day = *km_per_day;
-                    return Err(FieldError::TooFast { km_per_day });
-                }
-                fastest = km_per_day.abs().max(fastest);
-            }
-        }
-        Ok(fastest)
     }
 
     fn window(&self, ground: &Ground, tile: usize) -> Window {
@@ -224,7 +231,7 @@ impl ControlField {
         window
     }
 
-    fn step(&self, job: Job<'_>, ground: &Ground, speed: &SpeedMap, spread: f64, dt: f64) {
+    fn step(&self, job: Job<'_>, ground: &Ground, speed: &SpeedMap, dt: f64) {
         let window = self.window(ground, job.tile);
         let mut q = [0.0; P * P];
         for (q, c) in q.iter_mut().zip(&window.c) {
@@ -232,11 +239,11 @@ impl ControlField {
         }
         let (mut east, mut north) = ([0.0; (TILE + 1) * TILE], [0.0; (TILE + 1) * TILE]);
         if window.open.iter().all(|open| *open) {
-            window.flows::<false>(&q, spread, &mut east, &mut north);
+            window.flows::<false>(&q, &mut east, &mut north);
         } else {
-            window.flows::<true>(&q, spread, &mut east, &mut north);
+            window.flows::<true>(&q, &mut east, &mut north);
         }
-        self.seal(job.tile, &mut east, &mut north);
+        self.scale(job.tile, &mut east, &mut north);
 
         for y in 0..TILE {
             let c = &window.c[(y + 1) * P + 1..][..TILE];
@@ -256,22 +263,35 @@ impl ControlField {
         }
     }
 
-    /// Закрывает края, за которыми блок сегодня не считается.
-    fn seal(&self, tile: usize, east: &mut [f64], north: &mut [f64]) {
+    /// Умножает потоки на коэффициент блока. На общем крае двух блоков берётся меньший из двух
+    /// коэффициентов, чтобы оба посчитали один и тот же поток. Через край карты и край блока,
+    /// который сегодня не считается, потока нет.
+    fn scale(&self, tile: usize, east: &mut [f64], north: &mut [f64]) {
         let (x, y) = (tile % self.tiles_x(), tile / self.tiles_x());
-        let idle = |inside: bool, tile: usize| !inside || !self.active[tile];
-        if idle(x > 0, tile.wrapping_sub(1)) {
-            east.iter_mut().step_by(TILE + 1).for_each(|f| *f = 0.0);
+        let own = self.spread[tile];
+        let shared = |inside: bool, tile: usize| {
+            if inside {
+                own.min(self.spread[tile])
+            } else {
+                0.0
+            }
+        };
+        let left = shared(x > 0, tile.wrapping_sub(1));
+        let right = shared(x + 1 < self.tiles_x(), tile + 1);
+        for row in east.as_chunks_mut::<{ TILE + 1 }>().0 {
+            row[0] *= left;
+            row[1..TILE].iter_mut().for_each(|flow| *flow *= own);
+            row[TILE] *= right;
         }
-        if idle(x + 1 < self.tiles_x(), tile + 1) {
-            let last = east.iter_mut().skip(TILE).step_by(TILE + 1);
-            last.for_each(|f| *f = 0.0);
-        }
-        if idle(y > 0, tile.wrapping_sub(self.tiles_x())) {
-            north[..TILE].fill(0.0);
-        }
-        if idle(y + 1 < self.tiles_y(), tile + self.tiles_x()) {
-            north[TILE * TILE..].fill(0.0);
+        let below = shared(y > 0, tile.wrapping_sub(self.tiles_x()));
+        let above = shared(y + 1 < self.tiles_y(), tile + self.tiles_x());
+        for (y, row) in north.as_chunks_mut::<TILE>().0.iter_mut().enumerate() {
+            let spread = match y {
+                0 => below,
+                TILE => above,
+                _ => own,
+            };
+            row.iter_mut().for_each(|flow| *flow *= spread);
         }
     }
 
@@ -348,7 +368,7 @@ impl ControlField {
     }
 
     fn collect_used(&self, local: &[Option<Box<[f64]>>]) -> UsedSpeed {
-        let mut used = UsedSpeed::new(self.active.len());
+        let mut used = UsedSpeed::new(self.tiles());
         for (tile, local) in self.active_tiles().zip(local) {
             let (left, bottom) = (tile % self.tiles_x() * TILE, tile / self.tiles_x() * TILE);
             for (index, area) in local.iter().flat_map(|local| local.iter().enumerate()) {
@@ -441,14 +461,14 @@ impl ControlField {
 }
 
 impl Window {
-    /// Потоки через восточные и северные края клеток. Нулевой столбец и ряд — края блока.
+    /// Потоки через восточные и северные края клеток при коэффициенте 1 км²/день. Нулевой столбец и
+    /// ряд — края блока.
     ///
     /// Общий край двух блоков считается дважды по одной формуле и одним клеткам, поэтому потоки
     /// совпадают до бита и площадь не теряется.
     fn flows<const MASKED: bool>(
         &self,
         q: &[f64; P * P],
-        spread: f64,
         east: &mut [f64; (TILE + 1) * TILE],
         north: &mut [f64; (TILE + 1) * TILE],
     ) {
@@ -457,7 +477,7 @@ impl Window {
             let out = &mut east[y * (TILE + 1)..][..TILE + 1];
             for (x, out) in out.iter_mut().enumerate() {
                 let i = row + x;
-                *out = self.flow::<MASKED>(q, i, i + 1, P, spread);
+                *out = self.flow::<MASKED>(q, i, i + 1, P);
             }
         }
         for y in 0..TILE + 1 {
@@ -465,7 +485,7 @@ impl Window {
             let out = &mut north[y * TILE..][..TILE];
             for (x, out) in out.iter_mut().enumerate() {
                 let i = row + x;
-                *out = self.flow::<MASKED>(q, i, i + P, 1, spread);
+                *out = self.flow::<MASKED>(q, i, i + P, 1);
             }
         }
     }
@@ -473,14 +493,7 @@ impl Window {
     /// Поток между соседними клетками `a` и `b`: выравнивание минус сжатие, которое держит ширину
     /// спорной зоны. `side` — шаг поперёк потока.
     #[inline(always)]
-    fn flow<const MASKED: bool>(
-        &self,
-        q: &[f64; P * P],
-        a: usize,
-        b: usize,
-        side: usize,
-        spread: f64,
-    ) -> f64 {
+    fn flow<const MASKED: bool>(&self, q: &[f64; P * P], a: usize, b: usize, side: usize) -> f64 {
         let c = &self.c;
         if MASKED && !(self.open[a] && self.open[b]) {
             return 0.0;
@@ -498,7 +511,7 @@ impl Window {
             * ((beside(a, a + side) + beside(b, b + side))
                 - (beside(a, a - side) + beside(b, b - side)));
         let slope = (along * along + across * across).sqrt() + 1e-12;
-        spread * (along - (q[a] + q[b]) * (0.5 / W) * along / slope)
+        along - (q[a] + q[b]) * (0.5 / W) * along / slope
     }
 
     /// Ближайшая к клетке точка линии и единичная нормаль в сторону «плюс».

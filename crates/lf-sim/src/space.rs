@@ -12,7 +12,7 @@ use lf_core::phase::Phase;
 use lf_core::picture::{Frame, Picture};
 use lf_spatial::{
     Areas, ControlField, FieldError, Grid, Ground, SiteChange, SiteControl, SpeedMap, areas, fill,
-    opening, trace,
+    opening, split_border, trace,
 };
 use lf_world::{Role, ShapeKind, SpeedPatch, World};
 use serde::{Deserialize, Serialize};
@@ -415,17 +415,6 @@ impl Layout {
 
         for shape in &world.shapes {
             match shape.kind {
-                ShapeKind::Held(side) => {
-                    let rings = projected(&shape.parts);
-                    for cell in fill(&grid, &rings) {
-                        let state = ground.state(cell);
-                        let role = state.map(|state| world.states[state].role);
-                        if matches!(role, Some(Role::Side(_))) {
-                            sides[cell.index()] = Some(side);
-                        }
-                    }
-                    outlines.extend(rings);
-                }
                 ShapeKind::Lake => {
                     for cell in fill(&grid, &projected(&shape.parts)) {
                         ground.close(cell);
@@ -439,14 +428,24 @@ impl Layout {
                         }
                     }
                 }
-                ShapeKind::State(_) | ShapeKind::Region(_) => {}
+                ShapeKind::State(_) | ShapeKind::Region(_) | ShapeKind::Held(_) => {}
             }
         }
-        // Держать закрытую озером клетку нельзя, даже если занятый участок описан после озера.
-        for cell in (0..theatre.cells()).map(CellId::from_index) {
-            if !ground.is_open(cell) {
-                sides[cell.index()] = None;
+        // Пока занятых участков нет, стороны разделяет граница стран.
+        split_border(&grid, &mut ground, &sides, &outlines);
+
+        for shape in &world.shapes {
+            let ShapeKind::Held(side) = shape.kind else {
+                continue;
+            };
+            let rings = projected(&shape.parts);
+            for cell in fill(&grid, &rings) {
+                let role = ground.state(cell).map(|state| world.states[state].role);
+                if ground.is_open(cell) && matches!(role, Some(Role::Side(_))) {
+                    sides[cell.index()] = Some(side);
+                }
             }
+            outlines.extend(rings);
         }
         let site_cells = site_cells(world, &grid, &ground)?;
         Ok(Self {
