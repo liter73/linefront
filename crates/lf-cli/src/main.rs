@@ -222,7 +222,7 @@ fn execute(command: Command) -> Result<(), CliError> {
                 println!("{text}");
             }
             let world = session.scenario.world.as_ref();
-            if let Some(text) = world.and_then(render::stillness_text) {
+            if let Some(text) = world.and_then(front::stillness) {
                 println!("{text}");
             }
         }
@@ -277,7 +277,7 @@ fn execute(command: Command) -> Result<(), CliError> {
             let change = since.map(|since| front::change(file, scenario, since, date));
             print!(
                 "{}",
-                render::front(scenario, &view, change.transpose()?.as_ref())
+                render::front_text(scenario, &view, change.transpose()?.as_ref())
             );
             if let Some(path) = geojson {
                 let text = render::front_geojson(scenario, &view);

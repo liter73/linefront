@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "Главное окно: свои команды и выбор файла",
+  "windows": ["main"],
+  "permissions": ["core:default", "dialog:allow-open"]
+}

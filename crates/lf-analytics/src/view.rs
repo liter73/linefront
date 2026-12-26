@@ -34,6 +34,8 @@ pub struct BaseMap {
     pub sites: Vec<SiteView>,
     /// Названия источников, которые двигают линию.
     pub speeds: Vec<String>,
+    /// Почему линия стоит на месте, если источников нет.
+    pub stillness: Option<&'static str>,
     pub sources: Vec<Provenance>,
 }
 
@@ -196,6 +198,7 @@ pub fn base_map(scenario: &Scenario) -> Result<BaseMap, FrontError> {
             .collect(),
         sites: sites.collect(),
         speeds: world.speeds.iter().map(|(_, s)| s.name.clone()).collect(),
+        stillness: front::stillness(world),
         sources: scenario.provenance.clone(),
     })
 }

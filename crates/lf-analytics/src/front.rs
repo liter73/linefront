@@ -70,6 +70,13 @@ pub struct FrontChange {
     pub events: Vec<Event>,
 }
 
+/// Почему линия не движется, если двигать её нечему.
+pub fn stillness(world: &World) -> Option<&'static str> {
+    world.speeds.is_empty().then_some(
+        "Войск на карте пока нет, поэтому линия стоит на месте. Они появятся на следующих этапах",
+    )
+}
+
 pub fn look(file: &SaveFile, scenario: &Scenario, date: SimDate) -> Result<FrontView, FrontError> {
     let world = scenario.world.as_ref().ok_or(FrontError::NoMap)?;
     let picture = picture(file, date)?;

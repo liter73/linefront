@@ -6,3 +6,6 @@ __pycache__/
 *.linefront
 .DS_Store
 !crates/*/tests/data/*.linefront
+app/src-tauri/gen/
+app/test-results/
+app/playwright-report/
