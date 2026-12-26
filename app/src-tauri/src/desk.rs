@@ -59,6 +59,8 @@ pub enum Request {
     Open {
         path: PathBuf,
     },
+    /// Закрывает мир: Windows не даёт удалить или перенести открытый файл.
+    Close,
     BaseMap,
     /// Высота клеток: по два байта, младший первым. Пусто, если рельефа нет.
     Relief,
@@ -143,6 +145,10 @@ impl Desk {
             Request::Worlds => json(&self.worlds()?),
             Request::Create { scenario } => json(&self.create(&scenario)?),
             Request::Open { path } => json(&self.open(path)?),
+            Request::Close => {
+                *self.open.lock().expect("ошибка счёта закрывает мир") = None;
+                json(&())
+            }
             Request::BaseMap => json(&self.with(|s| Ok(view::base_map(&s.scenario)?))?),
             Request::Relief => self.with(|session| {
                 let heights = view::relief(&session.scenario).unwrap_or_default();

@@ -39,6 +39,11 @@
     saved = await desk.worlds();
   });
 
+  /** Миры удаляют и переносят в папке, поэтому после возвращения в окно список читается заново. */
+  async function refresh() {
+    if (busy === null) saved = await desk.worlds().catch(() => saved);
+  }
+
   async function enter(what: string, world: () => Promise<WorldInfo>) {
     busy = what;
     await guard(() => onopen(world()));
@@ -55,6 +60,8 @@
     });
   }
 </script>
+
+<svelte:window onfocus={refresh} />
 
 <main>
   <header>

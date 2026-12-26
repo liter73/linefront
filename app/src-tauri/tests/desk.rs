@@ -187,6 +187,18 @@ fn mistakes_are_explained_and_keep_the_open_world() {
     assert_eq!(map["columns"], 256, "прежний мир остался открытым");
 }
 
+/// Windows не даёт удалить открытый файл, а удаляют миры в папке, выйдя из них.
+#[test]
+fn a_world_left_behind_releases_its_file() {
+    let table = Table::new();
+    table.create();
+    table.json(json!({"command": "close"}));
+    std::fs::remove_file(table.path("Два берега.linefront")).unwrap();
+    assert_eq!(table.json(json!({"command": "worlds"})), json!([]));
+    let error = table.ask(json!({"command": "baseMap"})).unwrap_err();
+    assert!(error.contains("мир не открыт"), "{error}");
+}
+
 /// Каждый сценарий, вложенный в программу, открывается и содержит карту.
 #[test]
 fn every_scenario_inside_the_program_works() {

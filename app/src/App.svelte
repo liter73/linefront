@@ -1,5 +1,6 @@
 <script lang="ts">
   import type { WorldInfo } from "./lib/desk";
+  import { close } from "./lib/desk";
   import { World } from "./lib/world.svelte";
   import Desk from "./ui/Desk.svelte";
   import Start from "./ui/Start.svelte";
@@ -14,6 +15,7 @@
     world?.pause();
     world?.stop();
     world = null;
+    close();
   }
 </script>
 

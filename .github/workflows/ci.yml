@@ -60,9 +60,10 @@ jobs:
           node-version: 24
           cache: npm
           cache-dependency-path: app/package-lock.json
-      - uses: actions/cache@v6
+      - uses: actions/cache/restore@v6
+        id: cache
         with:
-          path: |
+          path: &built |
             ~/.cargo/registry
             ~/.cargo/git
             target
@@ -79,6 +80,12 @@ jobs:
         run: |
           cargo test $SETTINGS
           cargo build $SETTINGS --example bridge
+      # Собранное сохраняется до проверок окна: если они не пройдут, собирать всё заново не придётся.
+      - uses: actions/cache/save@v6
+        if: steps.cache.outputs.cache-hit != 'true'
+        with:
+          path: *built
+          key: ${{ steps.cache.outputs.cache-primary-key }}
       - name: Окно в Edge
         env:
           LINEFRONT_BROWSER: msedge

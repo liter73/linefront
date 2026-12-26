@@ -115,7 +115,7 @@ export interface History {
 }
 
 type Request =
-  | { command: "scenarios" | "worlds" | "baseMap" | "relief" }
+  | { command: "scenarios" | "worlds" | "close" | "baseMap" | "relief" }
   | { command: "create"; scenario: string }
   | { command: "open"; path: string }
   | { command: "day"; date: Day; since: Day }
@@ -134,6 +134,8 @@ export const scenarios = () => json<ScenarioInfo[]>({ command: "scenarios" });
 export const worlds = () => json<SavedWorld[]>({ command: "worlds" });
 export const create = (scenario: string) => json<WorldInfo>({ command: "create", scenario });
 export const open = (path: string) => json<WorldInfo>({ command: "open", path });
+/** Закрывает мир, чтобы его файл можно было удалить или перенести. */
+export const close = () => json<null>({ command: "close" });
 export const baseMap = () => json<BaseMap>({ command: "baseMap" });
 export const history = (from: Day, to: Day) => json<History>({ command: "history", from, to });
 /** Считает часть дней до `until` и отвечает последним посчитанным. */

@@ -1,5 +1,5 @@
 import { test as base, expect, type Page } from "@playwright/test";
-import { writeFileSync } from "node:fs";
+import { rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { tones } from "../src/map/tones.ts";
@@ -11,7 +11,8 @@ const test = base.extend<{ bridge: Bridge }>({
     page.on("pageerror", (error) => problems.push(error.message));
     page.on("console", (message) => {
       // Отказ программы посредник передаёт кодом 422, и браузер пишет об этом сам.
-      if (message.type() === "error" && !message.text().includes("422")) problems.push(message.text());
+      if (message.type() !== "error" || message.text().includes("422")) return;
+      problems.push(`${message.text()} ${message.location().url}`);
     });
     const bridge = await startBridge();
     await connect(page, bridge.url);
@@ -125,6 +126,17 @@ test("счёт можно остановить, а посчитанное ост
   await expect(ruler(page)).toHaveAttribute("aria-valuemax", String(last));
   await count(page, "30 дней");
   await expect(ruler(page)).toHaveAttribute("aria-valuemax", String(last + 30));
+});
+
+test("удалённый в папке мир исчезает из списка", async ({ page, bridge }) => {
+  await create(page, /Два берега/);
+  await button(page, "Все миры").click();
+  const saved = page.getByRole("button", { name: /Посчитан до/ });
+  await expect(saved).toHaveCount(1);
+  await expect(async () => rmSync(join(bridge.worlds, "Два берега.linefront"))).toPass();
+  // Человек вернулся из проводника в окно программы.
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await expect(saved).toHaveCount(0);
 });
 
 test("каждый слой выключается и возвращается", async ({ page, bridge: _ }) => {
