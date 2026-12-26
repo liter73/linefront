@@ -9,6 +9,7 @@
     "check": "svelte-check --tsconfig ./tsconfig.json --fail-on-warnings",
     "test": "vitest run",
     "test:window": "playwright test --trace off",
+    "pictures": "node --no-warnings tools/pictures.ts",
     "tauri": "tauri"
   },
   "dependencies": {
@@ -17,7 +18,8 @@
     "@tauri-apps/api": "2.13.0",
     "@tauri-apps/plugin-dialog": "2.9.0",
     "earcut": "3.3.0",
-    "maplibre-gl": "6.23.1"
+    "maplibre-gl": "6.23.1",
+    "polylabel": "2.1.0"
   },
   "devDependencies": {
     "@playwright/test": "1.63.0",

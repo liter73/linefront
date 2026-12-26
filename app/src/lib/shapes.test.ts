@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
 import type { State } from "./desk";
-import { landMesh, middle, outlines, polygons } from "./shapes";
+import { landMesh, lengthOf, middle, outlines, polygons, widest } from "./shapes";
 
 /** Квадрат со стороной `size` с левым нижним углом в точке. */
 const square = (x: number, y: number, size: number) =>
@@ -42,6 +42,20 @@ test("общий край двух стран — граница и рисует
   );
   expect(borders).toEqual([[100, 0, 100, 100]]);
   expect(coast).toEqual([[100, 100, 0, 100, 0, 0], [200, 0, 200, 100, 100, 100]]);
+});
+
+test("подпись озера встаёт в самом широком месте самой большой части", () => {
+  // Узкий залив длиной 900 ведёт к плёсу 200 на 200. Середина фигуры пришлась бы на залив.
+  const bay = [0, 0, 200, 0, 200, 90, 1100, 90, 1100, 110, 200, 110, 200, 200, 0, 200, 0, 0];
+  const { at, area } = widest([square(5000, 0, 50), bay]);
+  expect(at[0]).toBeCloseTo(100, -1);
+  expect(at[1]).toBeCloseTo(100, -1);
+  expect(area).toBe(200 * 200 + 900 * 20);
+});
+
+test("длина линии складывается из отрезков", () => {
+  expect(lengthOf([0, 0, 3, 4, 3, 10])).toBe(11);
+  expect(lengthOf([7, 7])).toBe(0);
 });
 
 test("подпись встаёт в середину самой большой части страны", () => {

@@ -7,7 +7,8 @@ import placeFont from "@fontsource/fira-sans-condensed/files/fira-sans-condensed
 import placeLatin from "@fontsource/fira-sans-condensed/files/fira-sans-condensed-latin-500-normal.woff2?url";
 import type { BaseMap, Path, Site, SiteKind } from "../lib/desk";
 import { toLine, toMap, WORLD_M } from "../lib/plane";
-import { middle, outlines, polygons } from "../lib/shapes";
+import type { Spot } from "../lib/shapes";
+import { lengthOf, middle, outlines, polygons, widest } from "../lib/shapes";
 import { tones } from "./tones";
 
 type Features = FeatureCollection<Geometry, Record<string, unknown>>;
@@ -27,6 +28,10 @@ export const lines = (paths: Path[], properties: Record<string, unknown> = {}): 
   ]);
 
 export const nothing = collection([]);
+
+/** Линия фронта. У каждого куска своя длина: мелкие на мелком масштабе не рисуются. */
+export const pieces = (paths: Path[]): Features =>
+  collection(paths.flatMap((path) => lines([path], { km: lengthOf(path) / 1000 }).features));
 
 const named = (shapes: { name: string; parts: Path[] }[]) =>
   collection(shapes.flatMap((shape) => lines(shape.parts, { name: shape.name }).features));
@@ -129,19 +134,20 @@ export function mapStyle(map: BaseMap): StyleSpecification {
   const lakes = map.lakes.flatMap((lake) =>
     polygons(lake.parts).map((polygon) => ({
       type: "Feature" as const,
-      properties: { name: lake.name },
+      properties: {},
       geometry: { type: "Polygon" as const, coordinates: polygon.map(toLine) },
     })),
   );
-  const countries = map.states.map((state) => {
-    const { at, area } = middle(state.rings);
-    return {
-      type: "Feature" as const,
-      // Название видно, когда страна занимает на экране хотя бы 14 000 точек и вмещает его.
-      properties: { name: state.name, from: 16 - Math.log2(Math.sqrt(area / 14_000)) },
-      geometry: { type: "Point" as const, coordinates: toMap(...at) },
-    };
+  /** Название видно, когда названное занимает на экране хотя бы `points` точек и вмещает его. */
+  const title = (name: string, { at, area }: Spot, points: number) => ({
+    type: "Feature" as const,
+    properties: { name, from: 16 - Math.log2(Math.sqrt(area / points)), weight: -area },
+    geometry: { type: "Point" as const, coordinates: toMap(...at) },
   });
+  const countries = map.states.map((state) => title(state.name, middle(state.rings), 14_000));
+  const waters = map.lakes
+    .filter((lake) => lake.name)
+    .map((lake) => title(lake.name, widest(lake.parts), 1_500));
   const geojson = (data: Features) => ({ type: "geojson" as const, data, maxzoom: 12 });
   return {
     version: 8,
@@ -159,6 +165,7 @@ export function mapStyle(map: BaseMap): StyleSpecification {
       rivers: geojson(named(map.rivers)),
       rail: geojson(link("Rail")),
       road: geojson(link("Road")),
+      "lake-titles": geojson(collection(waters)),
       countries: geojson(collection(countries)),
       sites: geojson(sitePoints(map)),
       front: geojson(nothing),
@@ -179,6 +186,8 @@ const holder = [
   tones.minus,
   "#6d777a",
 ];
+/** Кусок линии виден, когда он длиннее четырёх точек экрана: короче от него остаётся клякса. */
+const long = [">=", ["get", "km"], ["step", ["zoom"], 8, 6, 4, 7, 2, 8, 1, 9, 0.5, 10, 0]];
 const contested = ["==", ["abs", ["coalesce", ["feature-state", "control"], 0]], 1];
 const visible = (...kinds: SiteKind[]) => [
   "all",
@@ -302,6 +311,7 @@ const layers = [
     id: "front-casing",
     type: "line",
     source: "front",
+    filter: long,
     layout: { "line-join": "round", "line-cap": "round" },
     paint: { "line-color": "#ffffff", "line-width": grow(4, 5, 9, 11) },
   },
@@ -309,6 +319,7 @@ const layers = [
     id: `front-${side}`,
     type: "line",
     source: "front",
+    filter: long,
     layout: { "line-join": "round" },
     paint: {
       "line-color": tones[side],
@@ -395,9 +406,15 @@ const layers = [
   {
     id: "lake-names",
     type: "symbol",
-    source: "lakes",
-    minzoom: 7,
-    layout: { "text-field": ["get", "name"], "text-font": WATER, "text-size": 13, "text-max-width": 7 },
+    source: "lake-titles",
+    filter: [">=", ["+", ["zoom"], 0.5], ["get", "from"]],
+    layout: {
+      "text-field": ["get", "name"],
+      "text-font": WATER,
+      "text-size": 13,
+      "text-max-width": 7,
+      "symbol-sort-key": ["get", "weight"],
+    },
     paint: { "text-color": tones.waterName, "text-halo-color": tones.water, "text-halo-width": 1.2 },
   },
   {

@@ -1,5 +1,6 @@
 /** Подготовка фигур карты к рисованию. */
 import earcut from "earcut";
+import polylabel from "polylabel";
 import type { Path, State } from "./desk";
 
 /** Одна внешняя граница и дыры в ней. */
@@ -101,23 +102,47 @@ export function outlines(
   return found;
 }
 
-/** Место для подписи: центр тяжести самого большого кольца, и площадь этого кольца, м². */
-export function middle(rings: Path[]): { at: [number, number]; area: number } {
-  let at: [number, number] = [0, 0];
-  let largest = 0;
-  for (const ring of rings) {
-    let [area, x, y] = [0, 0, 0];
-    for (let i = 0; i + 3 < ring.length; i += 2) {
-      const [ax, ay, bx, by] = [ring[i]!, ring[i + 1]!, ring[i + 2]!, ring[i + 3]!];
-      const cross = ax * by - bx * ay;
-      area += cross;
-      x += (ax + bx) * cross;
-      y += (ay + by) * cross;
-    }
-    if (Math.abs(area) > largest) {
-      largest = Math.abs(area);
-      at = [x / (3 * area), y / (3 * area)];
-    }
+/** Место для подписи и площадь того, что она называет, м². */
+export interface Spot {
+  at: [number, number];
+  area: number;
+}
+
+function centre(ring: Path): Spot {
+  let [area, x, y] = [0, 0, 0];
+  for (let i = 0; i + 3 < ring.length; i += 2) {
+    const [ax, ay, bx, by] = [ring[i]!, ring[i + 1]!, ring[i + 2]!, ring[i + 3]!];
+    const cross = ax * by - bx * ay;
+    area += cross;
+    x += (ax + bx) * cross;
+    y += (ay + by) * cross;
   }
-  return { at, area: largest / 2 };
+  return { at: [x / (3 * area), y / (3 * area)], area: Math.abs(area) / 2 };
+}
+
+const larger = (a: Spot, b: Spot) => (b.area > a.area ? b : a);
+
+/** Центр тяжести самого большого кольца: так подписываются страны. */
+export const middle = (rings: Path[]): Spot => rings.map(centre).reduce(larger);
+
+/** Самое широкое место самой большой части: у изогнутого озера центр тяжести лежит на суше. */
+export function widest(rings: Path[]): Spot {
+  const [part, { area }] = polygons(rings)
+    .map((polygon) => [polygon, centre(polygon[0])] as const)
+    .reduce((a, b) => (b[1].area > a[1].area ? b : a));
+  const points = part.map((ring) => {
+    const pairs: number[][] = [];
+    for (let i = 0; i + 1 < ring.length; i += 2) pairs.push([ring[i]!, ring[i + 1]!]);
+    return pairs;
+  });
+  const [x, y] = polylabel(points, Math.sqrt(area) / 100);
+  return { at: [x, y], area };
+}
+
+export function lengthOf(path: Path): number {
+  let sum = 0;
+  for (let i = 0; i + 3 < path.length; i += 2) {
+    sum += Math.hypot(path[i + 2]! - path[i]!, path[i + 3]! - path[i + 1]!);
+  }
+  return sum;
 }

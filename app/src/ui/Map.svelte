@@ -9,7 +9,7 @@
   import { landMesh } from "../lib/shapes";
   import { Ground, light } from "../map/ground";
   import { icons } from "../map/icons";
-  import { lines, mapStyle, nothing } from "../map/style";
+  import { lines, mapStyle, nothing, pieces } from "../map/style";
   import type { LayerName, View } from "../lib/view.svelte";
 
   let { world, view }: { world: World; view: View } = $props();
@@ -94,11 +94,10 @@
     if (!ready) return;
     const { day, base } = world;
     ground.show(day.field, base.field);
-    const set = (name: string, paths: number[][]) =>
-      (map.getSource(name) as GeoJSONSource).setData(paths.length ? lines(paths) : nothing);
-    set("front", day.line);
-    set("edges", [...day.edges[0], ...day.edges[1]]);
-    set("base", day === base ? [] : base.line);
+    const source = (name: string) => map.getSource(name) as GeoJSONSource;
+    source("front").setData(pieces(day.line));
+    source("edges").setData(lines([...day.edges[0], ...day.edges[1]]));
+    source("base").setData(day === base ? nothing : lines(base.line));
   });
 
   let shown: number[] = [];
