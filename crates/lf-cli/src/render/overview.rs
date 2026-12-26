@@ -58,7 +58,7 @@ pub fn overview_text(session: &Session) -> Result<String, ForcesError> {
 
     let deficits = sim.open_episodes();
     let deficits = deficits.filter(|episode| episode.kind == EpisodeKind::AccountDeficit);
-    let deficits = deficits.map(|episode| format!("• {}", episode_text(scenario, episode)));
+    let deficits = deficits.map(|episode| format!("• {}", episode_text(session, episode)));
     list(&mut out, "Нехватка сейчас", &deficits.collect::<Vec<_>>());
 
     if !sim.inputs().is_empty() {

@@ -114,7 +114,7 @@ linefront/
 | Spatial Engine | `lf-spatial::{field, area, sites}`, фаза P55 в `lf-sim::space` |
 | Frontline Engine | `lf-spatial::front` (только чтение поля) |
 | Military Organization Engine | `lf-military::org` |
-| Command Engine | `lf-military::command` |
+| Command Engine | `lf-military::{command, directive}`, исполнение в `lf-sim::forces` |
 | Military State Simulation | `lf-military::state`, `lf-military::confrontation` |
 | Logistics Engine | `lf-logistics` |
 | Economic Engine | `lf-economy::{production, market, finance}` |

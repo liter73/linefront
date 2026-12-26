@@ -79,6 +79,7 @@ fn scenario(depots: u32) -> Scenario {
         people: BookSetup::default(),
         world: None,
         forces: None,
+        command: None,
     }
 }
 

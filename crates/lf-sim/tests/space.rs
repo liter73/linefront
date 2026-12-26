@@ -207,7 +207,7 @@ fn year_of_two_banks() {
     // Оба города на пути линии сначала становятся спорными, затем меняют владельца.
     for site in [BORDER, BRIDGE] {
         let found = events(&days, Subject::Site(site));
-        let kinds: Vec<_> = found.iter().map(|event| event.kind).collect();
+        let kinds: Vec<_> = found.iter().map(|event| event.kind.clone()).collect();
         assert_eq!(
             kinds,
             [
@@ -330,9 +330,9 @@ fn no_speed_no_motion() {
     let days = run(&mut sim, "2000-12-31");
     let space = sim.space().unwrap();
     assert_eq!((space.picture(), space.areas()), (&field, &areas));
-    // Войска при этом живут своей жизнью: меняется только то, чем они заняты.
+    // Войска при этом живут своей жизнью, а на карте не происходит ничего.
     let mut events = days.iter().flat_map(|record| &record.events);
-    assert!(events.all(|event| matches!(event.kind, EventKind::FocusChanged { .. })));
+    assert!(events.all(|event| matches!(event.subject, Subject::Formation(_))));
 }
 
 #[test]

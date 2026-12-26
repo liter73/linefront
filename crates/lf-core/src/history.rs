@@ -51,6 +51,12 @@ pub enum Metric {
     Received,
     /// Сколько товара подразделение израсходовало за день.
     Used,
+    /// Чем подразделение занято: номер в `lf_military::org::Status`.
+    Status,
+    /// Какую часть дневной работы штаб не сделал, миллионные доли.
+    Overload,
+    /// Сколько дней самой старой сводке, по которой штаб судит о подчинённых.
+    ReportAge,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]

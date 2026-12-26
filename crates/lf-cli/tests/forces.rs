@@ -1,65 +1,16 @@
 //! Войска в файле мира: дерево подчинения, карточка и объяснение готовности.
 
-use lf_analytics::forces::{self, ForcesError, Summary};
-use lf_analytics::{Node, Source, explain, explain_unit};
+mod common;
+
+use common::{World, day, files, quiet};
+use lf_analytics::forces::{self, ForcesError, Status, Summary};
+use lf_analytics::{CauseNode, Explanation, Node, Part, Source, explain, explain_unit};
 use lf_core::book::BookKind;
 use lf_core::condition::{Factor, Term};
 use lf_core::date::SimDate;
-use lf_core::id::{FormationId, Id};
+use lf_core::id::{GoodId, Id};
 use lf_core::journal::{EventKind, HoldingRef, Subject};
-use lf_session::{Session, read_scenario_folder};
-use lf_sim::scenario::Files;
-use lf_sim::{Forces, InputAction, Simulation};
-use std::path::Path;
-
-fn files(name: &str) -> Files {
-    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/scenarios");
-    read_scenario_folder(&folder.join(name)).unwrap()
-}
-
-fn day(text: &str) -> SimDate {
-    SimDate::parse(text).unwrap()
-}
-
-/// Мир, посчитанный по день `until`. Файл живёт, пока жива папка.
-struct World {
-    session: Session,
-    _folder: tempfile::TempDir,
-}
-
-impl World {
-    fn new(files: &Files) -> Self {
-        let folder = tempfile::tempdir().unwrap();
-        let path = folder.path().join("мир.linefront");
-        Self {
-            session: Session::create(&path, files, 1, false).unwrap(),
-            _folder: folder,
-        }
-    }
-
-    fn run(&mut self, until: &str) {
-        let days = day(until).days() - self.session.sim.date().days();
-        self.session.advance(days as u32).unwrap();
-    }
-
-    fn forces(&self) -> &Forces {
-        self.session.sim.forces().unwrap()
-    }
-
-    fn unit(&self, key: &str) -> FormationId {
-        let mut rows = self.forces().organization().formations().iter();
-        rows.find(|(_, unit)| unit.key == key).unwrap().0
-    }
-
-    fn tree(&self, date: &str) -> Vec<forces::Row> {
-        forces::tree(&self.session.file, self.forces(), day(date)).unwrap()
-    }
-
-    fn card(&self, key: &str, date: &str) -> forces::UnitView {
-        let file = &self.session.file;
-        forces::unit(file, self.forces(), self.unit(key), day(date)).unwrap()
-    }
-}
+use lf_sim::{InputAction, Simulation};
 
 #[test]
 fn a_branch_is_the_sum_of_its_units() {
@@ -113,12 +64,33 @@ fn the_past_stays_the_same() {
 #[test]
 fn a_card_shows_what_the_world_holds() {
     let mut world = World::new(&files("two-banks"));
-    world.run("2000-03-05");
+    for date in ["2000-03-05", "2000-07-20"] {
+        world.run(date);
+        every_card_is_true(&world, date);
+    }
+    // Подразделение, созданное распоряжением, показано так же.
+    let mut world = World::new(&quiet(SPLIT));
+    world.run("2000-02-20");
+    every_card_is_true(&world, "2000-02-20");
+    assert_eq!(world.card("west.b15", "2000-02-20").status, Status::Forming);
+    let error = |date: &str| {
+        let unit = world.unit("west.b15");
+        forces::unit(&world.session.file, world.forces(), unit, day(date)).unwrap_err()
+    };
+    assert!(matches!(error("2000-02-01"), ForcesError::NoUnit { .. }));
+}
+
+/// Половина 13-й бригады становится новой бригадой.
+const SPLIT: &str = "2000-02-01,west.hq,west.c1,form,west.b15,,,15-я бригада,brigade,west.tank,west.b13\n\
+                     2000-02-01,west.hq,west.b13,hand_over,west.b15,,contract 300; tank 10,,,,";
+
+fn every_card_is_true(world: &World, date: &str) {
     let sim = &world.session.sim;
     let forces = world.forces();
     let norms = forces.norms();
     for (id, unit) in forces.organization().formations().iter() {
-        let card = world.card(&unit.key, "2000-03-05");
+        let card = world.card(&unit.key, date);
+        assert_eq!(card.status, unit.status, "{}", unit.key);
         assert!((card.ability.value - forces.ability(id).value).abs() < 1e-6);
         assert_eq!(card.limit, forces.rules().limit(forces.ability(id)));
         assert_eq!(card.focus, forces.state(id).focus);
@@ -153,6 +125,12 @@ fn a_card_shows_what_the_world_holds() {
             assert_eq!(row.amount, held);
         }
     }
+}
+
+#[test]
+fn stocks_are_kept_near_the_norm() {
+    let mut world = World::new(&files("two-banks"));
+    world.run("2000-03-05");
     // Запас бригады после пополнения близок к норме: 5 дней при полном участии, а при участии 0,5
     // продовольствия уходит столько же, топлива меньше.
     let card = world.card("west.b11", "2000-03-05");
@@ -218,8 +196,8 @@ fn contributions_explain_every_change() {
                 card.people.iter().map(|row| row.have).sum()
             };
             let change = people(day(to)) - people(day(from).add_days(-1));
-            assert_eq!(found.arrived - found.left, change);
-            assert!(found.left >= 0);
+            assert_eq!(found.arrived - found.left - found.sent, change);
+            assert!(found.left >= 0 && found.sent >= 0);
         }
     }
     let found = explain_unit(
@@ -247,57 +225,155 @@ fn contributions_explain_every_change() {
     assert!(tasks && !found.tasks.is_empty());
 }
 
+/// Раскладывает остаток счёта за всё время мира и сверяет сумму вкладов с изменением.
+fn look(world: &World, book: BookKind, account: u32, asset: u32) -> Option<Explanation> {
+    let session = &world.session;
+    let holding = HoldingRef {
+        book,
+        account,
+        asset,
+    };
+    let (from, to) = (session.scenario.start.next(), session.file.date());
+    let forces = session.sim.forces();
+    let found = explain(&session.file, &session.scenario, forces, holding, from, to);
+    // У актива, которого на счёте никогда не было, нет и ряда.
+    let found = found.ok()?;
+    let sum: i64 = found.parts.iter().map(|part| part.change).sum();
+    assert_eq!(found.closing - found.opening, sum, "{holding:?}");
+    Some(found)
+}
+
+fn sources(found: &Explanation) -> Vec<Source> {
+    found.parts.iter().map(|part| part.source).collect()
+}
+
 /// Остаток подразделения меняют не только потоки: каждая перемена должна быть названа.
 #[test]
 fn a_holding_of_a_unit_is_explained_in_full() {
-    let mut world = World::new(&files("two-banks"));
+    let mut world = World::new(&quiet(""));
     world.run("2000-04-01");
-    let session = &world.session;
-    let scenario = &session.scenario;
-    let look = |book, account, asset| {
-        let holding = HoldingRef {
-            book,
-            account,
-            asset,
-        };
-        let (from, to) = (day("2000-01-02"), day("2000-04-01"));
-        let forces = session.sim.forces();
-        let found = explain(&session.file, scenario, forces, holding, from, to);
-        found.map(|found| {
-            let sum: i64 = found.parts.iter().map(|part| part.change).sum();
-            assert_eq!(found.closing - found.opening, sum);
-            let sources = found.parts.iter().map(|part| part.source);
-            (sources.collect::<Vec<_>>(), found.parts)
-        })
-    };
     for (_, unit) in world.forces().organization().formations().iter() {
-        for asset in 0..scenario.goods.assets.len() as u32 {
-            // У актива, которого у подразделения никогда не было, нет и ряда.
-            let _ = look(BookKind::Goods, unit.goods.0, asset);
+        for asset in 0..world.session.scenario.goods.assets.len() as u32 {
+            look(&world, BookKind::Goods, unit.goods.0, asset);
         }
         for class in 0..4 {
-            let _ = look(BookKind::People, unit.people.0, class);
+            look(&world, BookKind::People, unit.people.0, class);
         }
     }
     let norms = world.forces().norms();
-    let fuel = norms.stocks[1].good.0;
     let account = |key: &str| &world.forces().organization().formations()[world.unit(key)];
-    let (sources, _) = look(BookKind::Goods, account("west.b11").goods.0, fuel).unwrap();
-    assert_eq!(sources, [Source::Supply, Source::Use]);
-    let (sources, _) = look(BookKind::Goods, account("west.c1").goods.0, fuel).unwrap();
-    assert_eq!(sources, [Source::Supply, Source::HandOut, Source::Use]);
-    let (sources, _) = look(BookKind::Goods, account("west.hq").goods.0, fuel).unwrap();
+    let goods = |key: &str, good: GoodId| {
+        look(&world, BookKind::Goods, account(key).goods.0, good.0).unwrap()
+    };
+    let fuel = norms.stocks[1].good;
+    let found = goods("west.b11", fuel);
+    assert_eq!(sources(&found), [Source::Supply, Source::Use]);
+    let found = goods("west.c1", fuel);
+    let expected = [Source::Supply, Source::HandOut, Source::Use];
+    assert_eq!(sources(&found), expected);
+    let found = goods("west.hq", fuel);
     assert!(matches!(
-        sources[..],
+        sources(&found)[..],
         [Source::Flow(_), Source::HandOut, Source::Use]
     ));
-    let tank = norms.equipment.iter().next().unwrap().1.broken.0;
-    let (sources, parts) = look(BookKind::Goods, account("west.b13").goods.0, tank).unwrap();
-    assert_eq!(sources, [Source::Repair]);
-    assert!(parts[0].change > 0);
-    let (sources, parts) = look(BookKind::People, account("west.b13").people.0, 1).unwrap();
-    assert_eq!(sources, [Source::Leave]);
-    assert!(parts[0].change < 0);
+    let found = goods("west.b13", norms.equipment.iter().next().unwrap().1.broken);
+    assert_eq!(sources(&found), [Source::Repair]);
+    assert!(found.parts[0].change > 0);
+    let found = look(&world, BookKind::People, account("west.b13").people.0, 1).unwrap();
+    assert_eq!(sources(&found), [Source::Leave]);
+    assert!(found.parts[0].change < 0);
+}
+
+/// Кого и что перевезли по распоряжению, показано отдельно от службы, снабжения и поломок, и
+/// причина ведёт к самому распоряжению.
+#[test]
+fn what_an_order_moved_is_told_apart() {
+    let rows = "2000-02-01,west.hq,west.b23,replenish,,,contract 500; tank 5,,,,\n\
+                2000-02-15,west.hq,west.b24,disband,west.b21,,,,,,";
+    let mut world = World::new(&quiet(rows));
+    // Одна бригада ещё едет к другой: часть груза лежит на счёте дороги.
+    world.run("2000-02-17");
+    let sim = &world.session.sim;
+    let assets = world.session.scenario.goods.assets.len() as u32;
+    for (book, assets) in [(BookKind::Goods, assets), (BookKind::People, 4)] {
+        let mut some = false;
+        for asset in 0..assets {
+            let accounts = 0..sim.accounts(book).len() as u32;
+            let parts = accounts.filter_map(|account| look(&world, book, account, asset));
+            let parts = parts.flat_map(|found| found.parts);
+            let moved = |part: &Part| matches!(part.source, Source::Brought | Source::Sent);
+            let moved: Vec<i64> = parts.filter(moved).map(|part| part.change).collect();
+            // Что уехало с одного счёта, приехало на другой, считая и дорогу.
+            assert_eq!(moved.iter().sum::<i64>(), 0, "{book:?} {asset}");
+            some |= !moved.is_empty();
+        }
+        assert!(some, "{book:?}");
+    }
+
+    let account = |key: &str| &world.forces().organization().formations()[world.unit(key)];
+    let contract = |key: &str| look(&world, BookKind::People, account(key).people.0, 2).unwrap();
+    let found = contract("west.b23");
+    assert_eq!(sources(&found), [Source::Brought, Source::Leave]);
+    assert_eq!(found.parts[0].change, 500);
+    let found = contract("west.hq");
+    let sent = found.parts.iter().find(|part| part.source == Source::Sent);
+    assert_eq!(sent.unwrap().change, -500);
+    let gone = contract("west.b24");
+    assert_eq!(gone.closing, 0);
+    assert_eq!(sources(&gone), [Source::Sent, Source::Leave]);
+
+    // Приехали люди, потому что их отправили, а отправили по распоряжению сценария.
+    let chain = |found: &Explanation| {
+        let mut path = Vec::new();
+        let mut causes: &[CauseNode] = &found.causes;
+        while let Some(next) = causes.first() {
+            path.push(match &next.node {
+                Node::Event(event) => match event.kind {
+                    EventKind::CargoArrived { .. } => "приехало",
+                    EventKind::CargoSent { .. } => "отправлено",
+                    EventKind::DirectiveAssessed { .. } => "принято",
+                    EventKind::DirectiveIssued { .. } => "приказано",
+                    _ => "другое",
+                },
+                Node::Initial => "сценарий",
+                node => panic!("{node:?}"),
+            });
+            causes = &next.causes;
+        }
+        path
+    };
+    let expected = ["приехало", "отправлено", "принято", "приказано", "сценарий"];
+    assert_eq!(chain(&contract("west.b23")), expected);
+    assert_eq!(chain(&contract("west.hq")), expected[1..]);
+}
+
+/// Готовность объясняют и люди, которых передали, и сами распоряжения.
+#[test]
+fn an_order_explains_the_ability() {
+    let rows = "2000-02-01,west.c1,west.b13,hand_over,west.b12,,contract 60,,,,";
+    let mut world = World::new(&quiet(rows));
+    world.run("2000-03-01");
+    let found = |key: &str| {
+        let (from, to) = (day("2000-01-02"), day("2000-03-01"));
+        let session = &world.session;
+        explain_unit(&session.file, world.forces(), world.unit(key), from, to).unwrap()
+    };
+    let (donor, weak) = (found("west.b13"), found("west.b12"));
+    assert_eq!((donor.sent, donor.arrived), (60, 0));
+    assert_eq!((weak.sent, weak.arrived), (0, 60));
+    for found in [&donor, &weak] {
+        assert_eq!(found.orders.len(), 1);
+        assert_eq!(found.orders[0].recipient, world.unit("west.b13"));
+    }
+    let leave = |key: &str| -> i64 {
+        let unit = &world.forces().organization().formations()[world.unit(key)];
+        let found = (0..4).filter_map(|class| look(&world, BookKind::People, unit.people.0, class));
+        let parts = found.flat_map(|found| found.parts);
+        let parts = parts.filter(|part| part.source == Source::Leave);
+        -parts.map(|part| part.change).sum::<i64>()
+    };
+    assert_eq!(donor.left, leave("west.b13"));
+    assert_eq!(weak.left, leave("west.b12"));
 }
 
 #[test]

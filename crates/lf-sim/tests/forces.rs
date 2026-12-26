@@ -3,7 +3,7 @@
 mod common;
 
 use common::forces::{MACHINES, Rules, Unit, build};
-use common::{day, scenario_files};
+use common::{day, scenario_files, without_command};
 use lf_core::book::BookKind;
 use lf_core::condition::{Factor, Focus, Term};
 use lf_core::date::SimDate;
@@ -25,9 +25,11 @@ fn world(files: &Files) -> Simulation {
     Simulation::new(&Scenario::from_files(files).unwrap(), 1).unwrap()
 }
 
-/// «Два берега» с заменами вида «файл, что, на что».
+/// «Два берега» с заменами вида «файл, что, на что». Штабы здесь не командуют: снабжение и
+/// состояние проверяются отдельно от распоряжений.
 fn changed(changes: &[(&str, &str, &str)]) -> Simulation {
     let mut files = scenario_files("two-banks");
+    without_command(&mut files);
     for (file, from, to) in changes {
         let text = String::from_utf8(files[*file].clone()).unwrap();
         assert!(text.contains(from), "в {file} нет «{from}»");
@@ -659,8 +661,8 @@ fn forces_resume_from_sections() {
     }
 }
 
-/// Эталон: другое значение означает, что расчёт войск изменился. На всех системах он один.
-/// Полученное, израсходованное и выданное подчинённым объясняют остаток каждого дня.
+/// Полученное, израсходованное и выданное подчинённым объясняют остаток каждого дня. Люди приходят
+/// по потокам сценария и по распоряжениям.
 #[test]
 fn supply_series_explain_every_balance() {
     let scenario = Scenario::from_files(&scenario_files("two-banks")).unwrap();
@@ -671,7 +673,7 @@ fn supply_series_explain_every_balance() {
         keys.iter().position(|other| *other == key)
     };
     let mut before = sim.row();
-    let (mut handed_out, mut arrived) = (0, 0);
+    let (mut handed_out, mut arrived, mut moved) = (0, 0, 0);
     for record in run(&mut sim, "2000-03-15") {
         let forces = forces(&sim);
         let structure = forces.organization().structure(record.date);
@@ -706,14 +708,28 @@ fn supply_series_explain_every_balance() {
             let recruits = scenario.people.flows.iter();
             let recruits = recruits.filter(|(_, def)| def.to == Some(unit.people));
             let came: i64 = recruits.map(|(id, _)| done(BookKind::People, id)).sum();
-            assert_eq!(value(Subject::Formation(id), Metric::Arrived), came);
+            let own = record.events.iter();
+            let own = own.filter(|event| event.subject == Subject::Formation(id));
+            let brought = own.filter_map(|event| match &event.kind {
+                EventKind::CargoArrived { items, .. } => Some(items),
+                _ => None,
+            });
+            let people = brought.flatten();
+            let people = people.filter(|(item, _)| item.book == BookKind::People);
+            let brought: i64 = people.map(|(_, count)| count).sum();
+            assert_eq!(
+                value(Subject::Formation(id), Metric::Arrived),
+                came + brought
+            );
             arrived += came;
+            moved += brought;
         }
         before.clone_from(&record.row);
     }
-    assert!(handed_out > 0 && arrived > 0);
+    assert!(handed_out > 0 && arrived > 0 && moved > 0);
 }
 
+/// Эталон: другое значение означает, что расчёт войск изменился. На всех системах он один.
 #[test]
 fn golden_forces_hash() {
     let mut sim = changed(&[]);

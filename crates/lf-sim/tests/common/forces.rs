@@ -4,7 +4,7 @@ use super::{account, day, empty, info};
 use lf_core::book::PostingKind;
 use lf_core::geo::{GeoPoint, Side, Theatre};
 use lf_core::id::{
-    EquipmentId, FormationId, GoodId, Id, OrgTypeId, PeopleAccountId, PersonClassId, StateId,
+    EquipmentId, FormationId, GoodId, Id, OrgTypeId, PeopleAccountId, PersonClassId, StateId, Table,
 };
 use lf_core::num::{Amount, People, Qty, Share};
 use lf_military::org::{CommandKind, Establishment, Formation, OrgType, Status};
@@ -63,16 +63,9 @@ fn flow<A: lf_core::book::Asset>(to: A::Account, asset: A, amount: i64) -> FlowD
     }
 }
 
-pub fn build(rules: &Rules, units: &[Unit]) -> Scenario {
-    let mut scenario = empty("2000-01-01");
-    // Карта пустая: войскам нужны только страны.
-    let country = |(key, side): (&str, Side)| State {
-        key: key.to_owned(),
-        name: key.to_owned(),
-        role: Role::Side(side),
-    };
-    let countries = [("plus", Side::Plus), ("minus", Side::Minus)];
-    scenario.world = Some(World {
+/// Карта без местности: войскам нужны только страны.
+pub fn flat(states: Table<StateId, State>) -> World {
+    World {
         theatre: Theatre {
             center: GeoPoint {
                 lat_e7: 0,
@@ -82,13 +75,24 @@ pub fn build(rules: &Rules, units: &[Unit]) -> Scenario {
             tiles_y: 1,
         },
         river_ease: 1.0,
-        states: countries.into_iter().map(country).collect(),
+        states,
         sites: Default::default(),
         links: Default::default(),
         shapes: Vec::new(),
         speeds: Default::default(),
         relief: None,
-    });
+    }
+}
+
+pub fn build(rules: &Rules, units: &[Unit]) -> Scenario {
+    let mut scenario = empty("2000-01-01");
+    let country = |(key, side): (&str, Side)| State {
+        key: key.to_owned(),
+        name: key.to_owned(),
+        role: Role::Side(side),
+    };
+    let countries = [("plus", Side::Plus), ("minus", Side::Minus)];
+    scenario.world = Some(flat(countries.into_iter().map(country).collect()));
     let goods = [
         "food",
         "fuel",

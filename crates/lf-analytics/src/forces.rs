@@ -8,6 +8,8 @@ use lf_core::history::{Metric, SeriesKey};
 use lf_core::id::{EquipmentId, FormationId, GoodId, Id, PersonClassId};
 use lf_core::journal::{HoldingRef, Subject};
 use lf_core::num::{Amount, Qty, Share};
+use lf_military::command::Report;
+pub use lf_military::org::Status;
 use lf_military::org::{Establishment, Formation, Structure};
 use lf_military::state::{Ability, FormationState};
 use lf_military::supply::Strength;
@@ -60,6 +62,7 @@ pub struct Summary {
 pub struct Row {
     pub id: FormationId,
     pub depth: usize,
+    pub status: Status,
     pub own: Summary,
     pub branch: Summary,
 }
@@ -89,11 +92,21 @@ pub struct StockRow {
     pub days: Option<f64>,
 }
 
+/// Как штаб справляется.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Office {
+    /// Какую часть дневной работы он не сделал.
+    pub overload: f64,
+    /// Сколько дней самой старой сводке, по которой он судит о подчинённых.
+    pub report_age: i64,
+}
+
 /// Подразделение в конце дня.
 #[derive(Debug, Clone, PartialEq)]
 pub struct UnitView {
     pub id: FormationId,
     pub date: SimDate,
+    pub status: Status,
     pub chief: Option<FormationId>,
     pub supplier: Option<FormationId>,
     pub juniors: Vec<FormationId>,
@@ -112,6 +125,8 @@ pub struct UnitView {
     pub renewed: i64,
     /// Через сколько дней покоя и до какой доли вернётся способность, см. `StateRules::recovery`.
     pub recovery: Option<(u32, f64)>,
+    /// Нет, если у подразделения нет штаба или мир создан до того, как штабы появились.
+    pub office: Option<Office>,
 }
 
 /// Кто кому подчинён, сверху вниз, и чем располагает.
@@ -182,9 +197,20 @@ pub fn unit(
     let recovery = forces
         .rules()
         .recovery(norms, staff, &unit.strength, &unit.state());
+    let subject = Subject::Formation(id);
+    let office = [Metric::Overload, Metric::ReportAge];
+    let office = file.values(office.map(|metric| SeriesKey { subject, metric }), date)?;
+    let office = match office[..] {
+        [Some(overload), Some(report_age)] => Some(Office {
+            overload: fraction(overload),
+            report_age,
+        }),
+        _ => None,
+    };
     Ok(UnitView {
         id,
         date,
+        status: unit.status,
         chief: picture.structure.chief(id),
         supplier: picture.structure.supplier(id),
         juniors: picture.structure.juniors(id).to_vec(),
@@ -204,6 +230,7 @@ pub fn unit(
         stocks: stocks.collect(),
         renewed: renewed.iter().map(|(_, count)| count).sum(),
         recovery,
+        office,
     })
 }
 
@@ -215,13 +242,14 @@ pub(crate) struct Picture<'a> {
 }
 
 /// То, что о подразделении записано в рядах.
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Unit {
     pub strength: Strength,
     pub stocks: Vec<i64>,
     pub ability: Ability,
     pub activity: Share,
     pub focus: Focus,
+    pub status: Status,
 }
 
 impl Unit {
@@ -275,6 +303,7 @@ impl<'a> Picture<'a> {
         rows.map(|((id, depth, own), total)| Row {
             id,
             depth,
+            status: self.units[id.index()].status,
             own,
             branch: total.summary(own),
         })
@@ -345,6 +374,36 @@ fn fraction(millionths: i64) -> f64 {
     millionths as f64 / Share::SCALE as f64
 }
 
+/// Сводка о подразделении и обо всех, кем оно командует в день `date`, на вечер накануне. В отличие
+/// от сводок, которые получает штаб, она точная.
+pub(crate) fn exact_report(
+    file: &SaveFile,
+    forces: &Forces,
+    id: FormationId,
+    date: SimDate,
+) -> Result<Report, ForcesError> {
+    let structure = forces.organization().structure(date);
+    let mut ids = vec![id];
+    let mut next = 0;
+    while let Some(id) = ids.get(next) {
+        ids.extend(structure.juniors(*id).to_vec());
+        next += 1;
+    }
+    let evening = date.add_days(-1);
+    known::<ForcesError>(file, evening)?;
+    let units = units(file, forces, &ids, evening)?;
+    let formations = forces.organization().formations();
+    let reports = ids.iter().zip(&units).map(|(id, unit)| {
+        let staff = forces
+            .norms()
+            .staff(formations[*id].establishment, unit.status);
+        Report::of(*id, evening, staff, &unit.strength, &unit.state())
+    });
+    let mut reports: Vec<Report> = reports.collect();
+    let own = reports.remove(0);
+    Ok(own.with(&reports))
+}
+
 /// Читает ряды подразделений за один день. Чего нет в рядах, того не было и в мире.
 pub(crate) fn units(
     file: &SaveFile,
@@ -359,9 +418,10 @@ pub(crate) fn units(
         .iter()
         .flat_map(|id| keys(forces, *id, &formations[*id]));
     let mut values = file.values(keys, date)?.into_iter();
-    let mut next = || values.next().flatten().unwrap_or(0);
+    let mut found = || values.next().flatten();
     let machines = |thousandths: i64| Qty::from_raw(thousandths).units();
     let mut read = |_: &FormationId| {
+        let mut next = || found().unwrap_or(0);
         let people = (0..classes).map(|_| next()).collect();
         let ready = norms.equipment.iter().map(|_| machines(next())).collect();
         let broken = norms.equipment.iter().map(|_| machines(next())).collect();
@@ -373,6 +433,9 @@ pub(crate) fn units(
         let activity = Share::from_raw(next());
         let focus = usize::try_from(next()).ok();
         let focus = focus.and_then(|number| Focus::ALL.get(number).copied());
+        // В мире без командования подразделения всегда действуют, и такого ряда нет.
+        let status = found().and_then(|number| usize::try_from(number).ok());
+        let status = status.and_then(|number| Status::ALL.get(number).copied());
         Unit {
             strength: Strength {
                 people,
@@ -383,6 +446,7 @@ pub(crate) fn units(
             ability,
             activity,
             focus: focus.unwrap_or_default(),
+            status: status.unwrap_or(Status::Active),
         }
     };
     Ok(ids.iter().map(&mut read).collect())
@@ -412,7 +476,7 @@ fn keys(forces: &Forces, id: FormationId, formation: &Formation) -> Vec<SeriesKe
     let own = [Metric::Ability]
         .into_iter()
         .chain(Factor::ALL.map(Metric::Factor));
-    let own = own.chain([Metric::Activity, Metric::Focus]);
+    let own = own.chain([Metric::Activity, Metric::Focus, Metric::Status]);
     let subject = Subject::Formation(id);
     people
         .chain(equipment().map(|class| goods(class.ready)))

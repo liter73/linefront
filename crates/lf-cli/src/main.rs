@@ -2,9 +2,10 @@ use clap::error::{ContextKind, ErrorKind};
 use clap::{ArgAction, Parser, Subcommand};
 use lf_analytics::forces::ForcesError;
 use lf_analytics::front::FrontError;
+use lf_analytics::orders::orders;
 use lf_analytics::{ExplainError, explain, explain_unit, forces, front};
 use lf_cli::render::{self, LIST};
-use lf_core::book::{Asset, BookKind};
+use lf_core::book::{Account, Asset, BookKind};
 use lf_core::date::SimDate;
 use lf_core::id::{FormationId, Id, StateId};
 use lf_core::journal::{EpisodeKind, FlowRef, HoldingRef};
@@ -12,7 +13,9 @@ use lf_core::num::{Amount, Money, People, Qty};
 use lf_session::{Session, SessionError, read_scenario_folder};
 use lf_sim::scenario::{BookSetup, Scenario, closest};
 use lf_sim::{Forces, InputAction, Space};
-use std::io::IsTerminal;
+use lf_store::StoreError;
+use std::fmt::Arguments;
+use std::io::{IsTerminal, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -26,6 +29,8 @@ enum CliError {
     Front(#[from] FrontError),
     #[error("{0}")]
     Forces(#[from] ForcesError),
+    #[error("{0}")]
+    Store(#[from] StoreError),
     #[error("не удалось записать «{path}»: {source}")]
     Write {
         path: String,
@@ -145,6 +150,19 @@ enum Command {
         #[arg(long, value_name = "КЛЮЧ")]
         unit: Option<String>,
     },
+    /// Показать распоряжения: кто, кому и что приказал, почему и чем это кончилось
+    #[command(help_template = TEMPLATE, next_help_heading = "Параметры")]
+    Orders {
+        /// Файл мира
+        #[arg(value_name = "ФАЙЛ")]
+        file: PathBuf,
+        /// Только те, что касаются этого подразделения
+        #[arg(long, value_name = "КЛЮЧ")]
+        unit: Option<String>,
+        /// Все, что отданы с этого дня. Без даты видны последние двадцать
+        #[arg(long, value_name = "ГГГГ-ММ-ДД", value_parser = SimDate::parse)]
+        since: Option<SimDate>,
+    },
     /// Изменить норму потока с будущей даты. Временная замена решений институтов
     #[command(help_template = TEMPLATE, next_help_heading = "Параметры")]
     Input {
@@ -176,21 +194,34 @@ enum Command {
 fn main() -> ExitCode {
     let cli = match Cli::try_parse() {
         Ok(cli) => cli,
-        Err(error) if !error.use_stderr() => {
-            print!("{error}");
-            return ExitCode::SUCCESS;
-        }
+        Err(error) if !error.use_stderr() => return finish(show(format_args!("{error}"))),
         Err(error) => {
             eprintln!("{}", argument_error(&error));
             return ExitCode::from(2);
         }
     };
-    match execute(cli.command) {
+    finish(execute(cli.command))
+}
+
+fn finish(result: Result<(), CliError>) -> ExitCode {
+    match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("Ошибка: {error}");
             ExitCode::FAILURE
         }
+    }
+}
+
+/// Печатает ответ. Читатель вправе закрыть вывод, не дочитав, как делает `head`: это не ошибка.
+fn show(text: Arguments<'_>) -> Result<(), CliError> {
+    let mut out = std::io::stdout().lock();
+    match out.write_fmt(text).and_then(|()| out.flush()) {
+        Err(source) if source.kind() != std::io::ErrorKind::BrokenPipe => Err(CliError::Write {
+            path: "ответ".to_owned(),
+            source,
+        }),
+        _ => Ok(()),
     }
 }
 
@@ -236,19 +267,19 @@ fn execute(command: Command) -> Result<(), CliError> {
         } => {
             let files = read_scenario_folder(&scenario)?;
             let session = Session::create(&out, &files, seed, force)?;
-            println!(
-                "Создан мир «{}» на {}, seed {seed}: {}",
+            show(format_args!(
+                "Создан мир «{}» на {}, seed {seed}: {}\n",
                 session.scenario.name,
                 session.sim.date(),
                 out.display()
-            );
+            ))?;
             let coverage = session.sim.space().map(Space::coverage);
             if let Some(text) = coverage.and_then(render::coverage_text) {
-                println!("{text}");
+                show(format_args!("{text}\n"))?;
             }
             let world = session.scenario.world.as_ref();
             if let Some(text) = world.and_then(front::stillness) {
-                println!("{text}");
+                show(format_args!("{text}\n"))?;
             }
         }
         Command::Run { file, days } => {
@@ -264,17 +295,25 @@ fn execute(command: Command) -> Result<(), CliError> {
             if watched {
                 eprintln!();
             }
-            println!("Посчитано дней: {days}, {from} → {}", session.sim.date());
+            show(format_args!(
+                "Посчитано дней: {days}, {from} → {}\n",
+                session.sim.date()
+            ))?;
             let deficits = session
                 .sim
                 .open_episodes()
                 .filter(|episode| episode.kind == EpisodeKind::AccountDeficit);
             let count = deficits.count();
             if count > 0 {
-                println!("Счетов с нехваткой: {count}. Подробнее: linefront inspect");
+                show(format_args!(
+                    "Счетов с нехваткой: {count}. Подробнее: linefront inspect\n"
+                ))?;
             }
         }
-        Command::Inspect { file } => print!("{}", render::overview_text(&Session::open(&file)?)?),
+        Command::Inspect { file } => show(format_args!(
+            "{}",
+            render::overview_text(&Session::open(&file)?)?
+        ))?,
         Command::Explain {
             file,
             subject,
@@ -293,13 +332,13 @@ fn execute(command: Command) -> Result<(), CliError> {
                 let forces = sim.forces().ok_or(ForcesError::NoForces)?;
                 let unit = parse_unit(forces, key)?;
                 let found = explain_unit(file, forces, unit, from, to)?;
-                render::ability_text(scenario, forces, sim.inputs(), &found)
+                render::ability_text(&session, forces, &found)
             } else {
-                let holding = parse_holding(scenario, &subject)?;
+                let holding = parse_holding(&session, &subject)?;
                 let found = explain(file, scenario, sim.forces(), holding, from, to)?;
-                render::explanation(scenario, sim.inputs(), &found)
+                render::explanation(&session, &found)
             };
-            print!("{text}");
+            show(format_args!("{text}"))?;
         }
         Command::Front {
             file,
@@ -312,17 +351,17 @@ fn execute(command: Command) -> Result<(), CliError> {
             let date = date.unwrap_or(file.date());
             let view = front::look(file, scenario, date)?;
             let change = since.map(|since| front::change(file, scenario, since, date));
-            print!(
+            show(format_args!(
                 "{}",
-                render::front_text(scenario, &view, change.transpose()?.as_ref())
-            );
+                render::front_text(&session, &view, change.transpose()?.as_ref())
+            ))?;
             if let Some(path) = geojson {
                 let text = render::front_geojson(scenario, &view);
                 std::fs::write(&path, text).map_err(|source| CliError::Write {
                     path: path.display().to_string(),
                     source,
                 })?;
-                println!("\nЛиния записана: {}", path.display());
+                show(format_args!("\nЛиния записана: {}\n", path.display()))?;
             }
         }
         Command::Forces {
@@ -348,7 +387,21 @@ fn execute(command: Command) -> Result<(), CliError> {
                 let only = only.map(StateId::from_index);
                 render::forces_text(scenario, forces, &rows, date, only)
             };
-            print!("{text}");
+            show(format_args!("{text}"))?;
+        }
+        Command::Orders { file, unit, since } => {
+            let session = Session::open(&file)?;
+            let forces = session.sim.forces().ok_or(ForcesError::NoForces)?;
+            let unit = unit.map(|key| parse_unit(forces, &key)).transpose()?;
+            let mut found = orders(&session.file)?;
+            found.retain(|story| {
+                unit.is_none_or(|unit| story.touches(unit))
+                    && since.is_none_or(|since| story.date >= since)
+            });
+            show(format_args!(
+                "{}",
+                render::orders_text(&session, &found, since.is_some())?
+            ))?;
         }
         Command::Input {
             file,
@@ -365,13 +418,18 @@ fn execute(command: Command) -> Result<(), CliError> {
             };
             session.queue(action)?;
             if let Some(input) = session.sim.inputs().last() {
-                println!("Записано: {}", render::input_text(&session.scenario, input));
+                show(format_args!(
+                    "Записано: {}\n",
+                    render::input_text(&session.scenario, input)
+                ))?;
             }
         }
         Command::Verify { file, replay } => {
             let session = Session::open(&file)?;
             let snapshots = session.check()?;
-            println!("Файл цел, проверено контрольных состояний: {snapshots}");
+            show(format_args!(
+                "Файл цел, проверено контрольных состояний: {snapshots}\n"
+            ))?;
             if replay {
                 let report = session.replay()?;
                 if let Some((date, sections)) = report.mismatch {
@@ -380,10 +438,10 @@ fn execute(command: Command) -> Result<(), CliError> {
                         sections.join(", ")
                     )));
                 }
-                println!(
-                    "Мир посчитан заново, дней: {}. Все хеши совпали",
+                show(format_args!(
+                    "Мир посчитан заново, дней: {}. Все хеши совпали\n",
                     report.days
-                );
+                ))?;
             }
         }
     }
@@ -435,12 +493,16 @@ fn parse_unit(forces: &Forces, key: &str) -> Result<FormationId, CliError> {
     find("ключ подразделения", key, keys).map(FormationId::from_index)
 }
 
-fn parse_holding(scenario: &Scenario, text: &str) -> Result<HoldingRef, CliError> {
-    fn read<A: Asset>(setup: &BookSetup<A>, text: &str) -> Result<HoldingRef, CliError> {
+fn parse_holding(session: &Session, text: &str) -> Result<HoldingRef, CliError> {
+    fn read<A: Asset>(
+        setup: &BookSetup<A>,
+        accounts: &[Account],
+        text: &str,
+    ) -> Result<HoldingRef, CliError> {
         let Some((account, asset)) = text.rsplit_once('/') else {
             return usage(format!("в «{text}» нет актива, нужно счёт/актив"));
         };
-        let accounts = setup.accounts.iter().map(|(_, a)| &a.key);
+        let accounts = accounts.iter().map(|a| &a.key);
         let assets = setup.assets.iter().map(|(_, a)| &a.key);
         Ok(HoldingRef {
             book: A::BOOK,
@@ -449,10 +511,11 @@ fn parse_holding(scenario: &Scenario, text: &str) -> Result<HoldingRef, CliError
         })
     }
     let (book, rest) = split_book(text)?;
+    let (scenario, accounts) = (&session.scenario, session.sim.accounts(book));
     match book {
-        BookKind::Goods => read(&scenario.goods, rest),
-        BookKind::Money => read(&scenario.money, rest),
-        BookKind::People => read(&scenario.people, rest),
+        BookKind::Goods => read(&scenario.goods, accounts, rest),
+        BookKind::Money => read(&scenario.money, accounts, rest),
+        BookKind::People => read(&scenario.people, accounts, rest),
     }
 }
 

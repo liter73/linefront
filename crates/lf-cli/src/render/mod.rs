@@ -1,19 +1,23 @@
 //! Текст для человека.
 
 mod forces;
+mod orders;
 mod overview;
 
+use forces::factor_name;
 pub use forces::{ability_text, forces_text, unit_text};
-use forces::{factor_name, formation_event_text};
+pub use orders::orders_text;
+use orders::{formation_event_text, known_text, unit_name};
 pub use overview::overview_text;
 
 use lf_analytics::front::{self, FrontChange, FrontView, Holding};
 use lf_analytics::{CauseNode, Explanation, Node, Source};
-use lf_core::book::{Asset, BookKind};
+use lf_core::book::{Account, Asset, BookKind};
 use lf_core::geo::Side;
-use lf_core::id::{Id, SpeedId};
+use lf_core::id::SpeedId;
 use lf_core::journal::{Episode, EpisodeKind, Event, EventKind, FlowRef, HoldingRef, Subject};
 use lf_core::num::{Amount, format_scaled};
+use lf_session::Session;
 use lf_sim::flow::Per;
 use lf_sim::scenario::{BookSetup, Scenario};
 use lf_sim::{Coverage, InputAction, PlayerInput};
@@ -38,21 +42,28 @@ struct FlowText {
     per: &'static str,
 }
 
-fn holding_text(scenario: &Scenario, holding: HoldingRef) -> HoldingText {
-    fn read<A: Asset>(setup: &BookSetup<A>, holding: HoldingRef) -> HoldingText {
-        let account = A::Account::from_index(holding.account as usize);
-        let asset = &setup.assets[A::from_index(holding.asset as usize)];
+fn holding_text(session: &Session, holding: HoldingRef) -> HoldingText {
+    fn read<A: Asset>(setup: &BookSetup<A>, account: &Account, asset: u32) -> HoldingText {
+        let asset = &setup.assets[A::from_index(asset as usize)];
         HoldingText {
-            account: setup.accounts[account].name.clone(),
+            account: account.name.clone(),
             asset: asset.name.clone(),
             unit: asset.unit.clone(),
             decimals: A::Amount::DECIMALS,
         }
     }
-    match holding.book {
-        BookKind::Goods => read(&scenario.goods, holding),
-        BookKind::Money => read(&scenario.money, holding),
-        BookKind::People => read(&scenario.people, holding),
+    let HoldingRef {
+        book,
+        account,
+        asset,
+    } = holding;
+    // Счета берутся у мира, а не из сценария: распоряжения открывают новые.
+    let account = &session.sim.accounts(book)[account as usize];
+    let scenario = &session.scenario;
+    match book {
+        BookKind::Goods => read(&scenario.goods, account, asset),
+        BookKind::Money => read(&scenario.money, account, asset),
+        BookKind::People => read(&scenario.people, account, asset),
     }
 }
 
@@ -83,8 +94,8 @@ fn signed(raw: i64, decimals: u32) -> String {
     if raw > 0 { format!("+{text}") } else { text }
 }
 
-pub fn explanation(scenario: &Scenario, inputs: &[PlayerInput], found: &Explanation) -> String {
-    let what = holding_text(scenario, found.holding);
+pub fn explanation(session: &Session, found: &Explanation) -> String {
+    let what = holding_text(session, found.holding);
     let number = |raw: i64| format_scaled(i128::from(raw), what.decimals);
     let change = found.closing - found.opening;
     let mut out = String::new();
@@ -112,7 +123,7 @@ pub fn explanation(scenario: &Scenario, inputs: &[PlayerInput], found: &Explanat
             .collect();
         let width = changes.iter().map(|c| c.chars().count()).max().unwrap_or(0);
         for (part, change) in found.parts.iter().zip(changes) {
-            let name = source_text(scenario, part.source);
+            let name = source_text(&session.scenario, part.source);
             let done = i128::from(part.change.unsigned_abs());
             let planned = i128::from(part.planned);
             let note = if done < planned {
@@ -128,8 +139,11 @@ pub fn explanation(scenario: &Scenario, inputs: &[PlayerInput], found: &Explanat
         let _ = writeln!(out, "\nНехватки и перемен в потоках за период не было.");
     } else {
         let _ = writeln!(out, "\nПочему:");
-        for cause in &found.causes {
-            write_cause(&mut out, scenario, inputs, cause, None, 0);
+        for cause in found.causes.iter().take(LIST) {
+            write_cause(&mut out, session, cause, None, 0);
+        }
+        if found.causes.len() > LIST {
+            let _ = writeln!(out, "  … и ещё причин: {}", found.causes.len() - LIST);
         }
     }
     out
@@ -141,6 +155,8 @@ fn source_text(scenario: &Scenario, source: Source) -> String {
         Source::Supply => "получено от снабжающего штаба",
         Source::HandOut => "выдано подчинённым",
         Source::Use => "израсходовано",
+        Source::Brought => "привезли по распоряжениям",
+        Source::Sent => "увезли по распоряжениям",
         Source::Repair => "поломки и ремонт",
         Source::Leave => "закончилась служба",
     };
@@ -149,24 +165,32 @@ fn source_text(scenario: &Scenario, source: Source) -> String {
 
 fn write_cause(
     out: &mut String,
-    scenario: &Scenario,
-    inputs: &[PlayerInput],
+    session: &Session,
     cause: &CauseNode,
     effect: Option<&Node>,
     depth: usize,
 ) {
     let text = match &cause.node {
-        Node::Event(event) => event_text(scenario, event),
-        Node::Episode(item) => episode_text(scenario, item),
-        Node::Input(id) => inputs.iter().find(|input| input.id.0 == *id).map_or_else(
-            || "действие игрока".to_owned(),
-            |input| input_text(scenario, input),
-        ),
-        Node::Speed(id) => speed_text(scenario, *id),
+        Node::Event(event) => event_text(session, event),
+        Node::Episode(item) => episode_text(session, item),
+        Node::Input(id) => {
+            let mut inputs = session.sim.inputs().iter();
+            inputs.find(|input| input.id.0 == *id).map_or_else(
+                || "действие игрока".to_owned(),
+                |input| input_text(&session.scenario, input),
+            )
+        }
+        Node::Speed(id) => speed_text(&session.scenario, *id),
         Node::Factor(factor) => {
             let name = factor_name(*factor);
             format!("от этого готовность зависит сильнее всего: {name}")
         }
+        Node::Known {
+            about,
+            day,
+            factor,
+            value,
+        } => known_text(session, *about, *day, *factor, *value),
         // У нехватки без событий виновник неизвестен: например, расход мог вырасти вместе с
         // числом жителей. Известно только то, что поступления не хватило.
         Node::Initial if matches!(effect, Some(Node::Episode(_))) => {
@@ -182,11 +206,11 @@ fn write_cause(
     let branch = if depth == 0 { "•" } else { "└" };
     let _ = writeln!(out, "  {}{branch} {share}{text}", "  ".repeat(depth));
     for next in &cause.causes {
-        write_cause(out, scenario, inputs, next, Some(&cause.node), depth + 1);
+        write_cause(out, session, next, Some(&cause.node), depth + 1);
     }
 }
 
-pub fn episode_text(scenario: &Scenario, episode: &Episode) -> String {
+pub fn episode_text(session: &Session, episode: &Episode) -> String {
     let period = match episode.closed {
         // Дата закрытия — первый день без нехватки.
         Some(closed) => format!("{} — {}", episode.opened, closed.add_days(-1)),
@@ -194,14 +218,18 @@ pub fn episode_text(scenario: &Scenario, episode: &Episode) -> String {
     };
     let (what, unit, decimals) = match (episode.kind, episode.subject) {
         (EpisodeKind::AccountDeficit, Subject::Holding(holding)) => {
-            let text = holding_text(scenario, holding);
+            let text = holding_text(session, holding);
             let what = format!("нехватка на счёте «{}», {}", text.account, text.asset);
             (what, text.unit, text.decimals)
         }
         (_, Subject::Flow(flow)) => {
-            let text = flow_text(scenario, flow);
+            let text = flow_text(&session.scenario, flow);
             let what = format!("«{}» выполняется не полностью", text.name);
             (what, text.unit, text.decimals)
+        }
+        (EpisodeKind::Overload, Subject::Formation(id)) => {
+            let name = unit_name(session, id);
+            return format!("«{name}» не успевает читать сводки и распоряжения ({period})");
         }
         // Других сочетаний программа не создаёт.
         _ => return format!("нехватка ({period})"),
@@ -210,13 +238,13 @@ pub fn episode_text(scenario: &Scenario, episode: &Episode) -> String {
     format!("{what} ({period}), за всё время не хватило {missing} {unit}")
 }
 
-fn event_text(scenario: &Scenario, event: &Event) -> String {
+fn event_text(session: &Session, event: &Event) -> String {
     let flow = match event.subject {
         Subject::Flow(flow) => flow,
-        Subject::Formation(id) => return formation_event_text(scenario, event, id),
-        subject => return place_event_text(scenario, event, subject),
+        Subject::Formation(id) => return formation_event_text(session, event, id),
+        subject => return place_event_text(&session.scenario, event, subject),
     };
-    let text = flow_text(scenario, flow);
+    let text = flow_text(&session.scenario, flow);
     let number = |raw: i64| format_scaled(i128::from(raw), text.decimals);
     let size = event.causes.first().map_or(0, |cause| cause.weight);
     let daily = format!("около {} {} в день", number(size), text.unit);
@@ -266,8 +294,8 @@ fn speed_text(scenario: &Scenario, id: SpeedId) -> String {
 }
 
 /// Линия фронта на дату и, если спросили, что изменилось за период.
-pub fn front_text(scenario: &Scenario, view: &FrontView, change: Option<&FrontChange>) -> String {
-    let Some(world) = &scenario.world else {
+pub fn front_text(session: &Session, view: &FrontView, change: Option<&FrontChange>) -> String {
+    let Some(world) = &session.scenario.world else {
         return String::new();
     };
     let mut out = String::new();
@@ -312,12 +340,12 @@ pub fn front_text(scenario: &Scenario, view: &FrontView, change: Option<&FrontCh
         }
     }
     if let Some(change) = change {
-        write_change(&mut out, scenario, world, change);
+        write_change(&mut out, session, world, change);
     }
     out
 }
 
-fn write_change(out: &mut String, scenario: &Scenario, world: &World, change: &FrontChange) {
+fn write_change(out: &mut String, session: &Session, world: &World, change: &FrontChange) {
     let (from, to) = (change.from, change.to);
     if change.gains.is_empty() && change.events.is_empty() {
         let _ = writeln!(out, "\nС {from} по {to} контроль не менялся");
@@ -340,10 +368,11 @@ fn write_change(out: &mut String, scenario: &Scenario, world: &World, change: &F
     let width = gains.iter().map(|gain| gain.chars().count()).max();
     for ((id, _), gain) in change.gains.iter().zip(&gains) {
         let width = width.unwrap_or(0);
-        let _ = writeln!(out, "  {gain:>width$}  {}", speed_text(scenario, *id));
+        let name = speed_text(&session.scenario, *id);
+        let _ = writeln!(out, "  {gain:>width$}  {name}");
     }
     for event in &change.events {
-        let _ = writeln!(out, "  {}", event_text(scenario, event));
+        let _ = writeln!(out, "  {}", event_text(session, event));
     }
 }
 

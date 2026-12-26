@@ -10,28 +10,17 @@ use lf_core::id::{
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
-use std::fmt;
 
-/// Что штаб может приказать. Сценарий перечисляет для каждого вида штаба, что ему разрешено.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum OrderKind {
-    /// Пополнить людьми и техникой из резерва.
-    Replenish,
-    /// Отдать часть людей или техники соседу.
-    HandOver,
-    /// Вывести на восстановление.
-    Restore,
-    /// Снабжать раньше остальных.
-    Priority,
-    /// Переподчинить.
-    Reassign,
-    /// Сформировать новое подразделение.
-    Form,
-    Disband,
-    /// Временно объединить под одним штабом.
-    Group,
-}
+pub use lf_core::directive::{CommandKind, OrderKind};
+
+/// Кто командует: первый из этих видов, который есть.
+const COMMAND: &[CommandKind] = &[
+    CommandKind::Temporary,
+    CommandKind::Operational,
+    CommandKind::Administrative,
+];
+/// Кто снабжает.
+const SUPPLY: &[CommandKind] = &[CommandKind::Support, CommandKind::Administrative];
 
 /// Что умеет штаб.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -72,6 +61,17 @@ pub enum Status {
     Disbanded,
 }
 
+impl Status {
+    /// Порядок равен номеру, который стоит в рядах.
+    pub const ALL: [Self; 5] = [
+        Self::Forming,
+        Self::Active,
+        Self::Restoring,
+        Self::Disbanding,
+        Self::Disbanded,
+    ];
+}
+
 /// Подразделение. Людей и технику оно держит на своих счетах в книгах, здесь их нет.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Formation {
@@ -89,43 +89,6 @@ pub struct Formation {
     pub origin: Vec<FormationId>,
     pub people: PeopleAccountId,
     pub goods: StockAccountId,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum CommandKind {
-    /// Постоянное: чьё это подразделение.
-    Administrative,
-    /// Кто руководит сейчас.
-    Operational,
-    /// Кто снабжает, если не постоянный вышестоящий.
-    Support,
-    /// Группа на срок.
-    Temporary,
-}
-
-impl CommandKind {
-    pub const ALL: [Self; 4] = [
-        Self::Administrative,
-        Self::Operational,
-        Self::Support,
-        Self::Temporary,
-    ];
-    /// Кто командует: первый из этих видов, который есть.
-    const COMMAND: &'static [Self] = &[Self::Temporary, Self::Operational, Self::Administrative];
-    /// Кто снабжает.
-    const SUPPLY: &'static [Self] = &[Self::Support, Self::Administrative];
-}
-
-impl fmt::Display for CommandKind {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            Self::Administrative => "административный",
-            Self::Operational => "оперативный",
-            Self::Support => "обеспечивающий",
-            Self::Temporary => "временный",
-        })
-    }
 }
 
 /// Связь подчинения одного подразделения.
@@ -210,6 +173,14 @@ impl Organization {
             && formation.disbanded.is_none_or(|end| date < end)
     }
 
+    /// Существует и не расформировывается: такому можно приказывать.
+    pub fn is_alive(&self, id: FormationId, date: SimDate) -> bool {
+        let gone = |status| matches!(status, Status::Disbanding | Status::Disbanded);
+        id.index() < self.formations.len()
+            && self.exists(id, date)
+            && !gone(self.formations[id].status)
+    }
+
     /// Кто создан из этого подразделения.
     pub fn successors(&self, id: FormationId) -> Vec<FormationId> {
         let rows = self.formations.iter();
@@ -229,13 +200,13 @@ impl Organization {
             supplied: vec![Vec::new(); count],
         };
         for (id, _) in self.formations.iter() {
-            let chief = self.senior(id, CommandKind::COMMAND, date);
+            let chief = self.senior(id, COMMAND, date);
             if let Some(chief) = chief {
                 structure.juniors[chief.index()].push(id);
             }
             structure.present.push(self.exists(id, date));
             structure.chief.push(chief);
-            let supplier = self.senior(id, CommandKind::SUPPLY, date);
+            let supplier = self.senior(id, SUPPLY, date);
             if let Some(supplier) = supplier {
                 structure.supplied[supplier.index()].push(id);
             }
@@ -370,8 +341,7 @@ impl Organization {
     }
 
     fn check_alive(&self, id: FormationId, date: SimDate) -> Result<(), OrgError> {
-        let status = self.formations[id].status;
-        if self.exists(id, date) && !matches!(status, Status::Disbanding | Status::Disbanded) {
+        if self.is_alive(id, date) {
             Ok(())
         } else {
             Err(self.gone(id, date))
@@ -478,7 +448,7 @@ impl Organization {
             .collect();
         dates.insert(date);
         for date in dates {
-            for kinds in [CommandKind::COMMAND, CommandKind::SUPPLY] {
+            for kinds in [COMMAND, SUPPLY] {
                 for id in changed {
                     let Some(first) = self.senior(*id, kinds, date) else {
                         continue;
@@ -539,6 +509,15 @@ impl Structure {
     /// Кто снабжает: обеспечивающий вышестоящий, если он есть, иначе постоянный.
     pub fn supplier(&self, id: FormationId) -> Option<FormationId> {
         self.supplier[id.index()]
+    }
+
+    pub fn is_present(&self, id: FormationId) -> bool {
+        self.present[id.index()]
+    }
+
+    /// Все, кто командует подразделением, снизу вверх.
+    pub fn chiefs(&self, id: FormationId) -> impl Iterator<Item = FormationId> {
+        std::iter::successors(self.chief(id), |senior| self.chief(*senior))
     }
 
     /// Кем командует.

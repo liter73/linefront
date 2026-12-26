@@ -1,10 +1,10 @@
 //! Дневной шаг: порядок фаз, действия игрока, хеш и разделы состояния.
 
-use crate::forces::{Forces, ForcesError};
+use crate::forces::{Forces, ForcesError, Today};
 use crate::scenario::{Scenario, ScenarioError};
 use crate::space::{Space, SpaceError};
 use crate::system::{DayCtx, System};
-use lf_core::book::{BookError, BookKind};
+use lf_core::book::{Account, BookError, BookKind};
 use lf_core::date::SimDate;
 use lf_core::history::{DayRecord, Hash, Section, SeriesKey};
 use lf_core::id::{CurrencyId, FlowId, GoodId, Id, InputId, PersonClassId};
@@ -70,8 +70,10 @@ struct CoreState {
 }
 
 /// Разделы состояния, которые отдаёт `sections`. `FIELD` и `SITES` есть только у мира с картой,
-/// `FORCES` только у мира с войсками.
-pub const SECTIONS: [&str; 8] = [CORE, INPUTS, GOODS, MONEY, PEOPLE, FIELD, SITES, FORCES];
+/// `FORCES` только у мира с войсками, `COMMAND` — если сценарий описывает их штабы.
+pub const SECTIONS: [&str; 9] = [
+    CORE, INPUTS, GOODS, MONEY, PEOPLE, FIELD, SITES, FORCES, COMMAND,
+];
 
 const CORE: &str = "core";
 const INPUTS: &str = "inputs";
@@ -81,6 +83,7 @@ const PEOPLE: &str = "people";
 const FIELD: &str = "field";
 const SITES: &str = "sites";
 const FORCES: &str = "forces";
+const COMMAND: &str = "command";
 const SECTION_VERSION: u32 = 1;
 
 pub struct Simulation {
@@ -107,8 +110,10 @@ impl Simulation {
             .transpose()?;
         let goods = System::new(&scenario.goods, start).map_err(opening)?;
         let people = System::new(&scenario.people, start).map_err(opening)?;
-        let forces = scenario.forces.as_ref();
-        let forces = forces.map(|setup| Forces::new(setup, start, &goods.book, &people.book));
+        let forces = scenario.forces.as_ref().map(|setup| {
+            let command = scenario.command.as_ref();
+            Forces::new(setup, command, start, &goods.book, &people.book)
+        });
         Ok(Self {
             core: CoreState {
                 date: start,
@@ -156,12 +161,27 @@ impl Simulation {
         };
         let core: CoreState =
             postcard::from_bytes(bytes(CORE)?).map_err(|e| named(CORE)(e.to_string()))?;
-        let goods = System::restore(&scenario.goods, bytes(GOODS)?).map_err(named(GOODS))?;
-        let people = System::restore(&scenario.people, bytes(PEOPLE)?).map_err(named(PEOPLE))?;
+        // Распоряжения могли создать подразделения, а значит, и счета, которых в сценарии нет.
+        let new = match &scenario.forces {
+            Some(setup) => Forces::new_accounts(setup, bytes(FORCES)?).map_err(named(FORCES))?,
+            None => Vec::new(),
+        };
+        let goods = System::restore(&scenario.goods, &new, bytes(GOODS)?);
+        let goods = goods.map_err(named(GOODS))?;
+        let people = System::restore(&scenario.people, &new, bytes(PEOPLE)?);
+        let people = people.map_err(named(PEOPLE))?;
+        let money = System::restore(&scenario.money, &[], bytes(MONEY)?);
+        let money = money.map_err(named(MONEY))?;
         let forces = match &scenario.forces {
             Some(setup) => {
-                let state = bytes(FORCES)?;
-                let restored = Forces::restore(setup, state, core.date, &goods.book, &people.book);
+                let command = match &scenario.command {
+                    Some(command) => Some((command, bytes(COMMAND)?)),
+                    None => None,
+                };
+                let (state, date) = (bytes(FORCES)?, core.date);
+                let (goods, people) = (&goods.book, &people.book);
+                let kinds = scenario.goods.assets.len();
+                let restored = Forces::restore(setup, command, state, date, goods, people, kinds);
                 Some(restored.map_err(named(FORCES))?)
             }
             None => None,
@@ -171,7 +191,7 @@ impl Simulation {
             inputs: postcard::from_bytes(bytes(INPUTS)?)
                 .map_err(|e| named(INPUTS)(e.to_string()))?,
             goods,
-            money: System::restore(&scenario.money, bytes(MONEY)?).map_err(named(MONEY))?,
+            money,
             people,
             space,
             forces,
@@ -205,6 +225,15 @@ impl Simulation {
         self.core.journal.open_episodes()
     }
 
+    /// Счета книги по порядку номеров, вместе с теми, что открыты уже после начала мира.
+    pub fn accounts(&self, book: BookKind) -> &[Account] {
+        match book {
+            BookKind::Goods => self.goods.book.accounts().rows(),
+            BookKind::Money => self.money.book.accounts().rows(),
+            BookKind::People => self.people.book.accounts().rows(),
+        }
+    }
+
     /// Остаток в наименьших долях.
     pub fn balance(&self, book: BookKind, account: u32, asset: u32) -> i64 {
         fn read<A: lf_core::book::Asset>(system: &System<A>, account: u32, asset: u32) -> i64 {
@@ -221,13 +250,14 @@ impl Simulation {
         }
     }
 
-    /// Порядок значений в `DayRecord::row`.
+    /// Порядок значений в `DayRecord::row`. Ряды подразделений, созданных распоряжениями, стоят в
+    /// конце, поэтому новые ряды не сдвигают старых.
     pub fn series(&self) -> Vec<SeriesKey> {
         let mut keys = self.goods.series();
         keys.extend(self.money.series());
         keys.extend(self.people.series());
         keys.extend(self.space.iter().flat_map(Space::series));
-        keys.extend(self.forces.iter().flat_map(Forces::series));
+        keys.extend(self.forces.iter().flat_map(|forces| forces.series(0)));
         keys
     }
 
@@ -240,7 +270,8 @@ impl Simulation {
             space.write_row(&mut row);
         }
         if let Some(forces) = &self.forces {
-            forces.write_row(&mut row);
+            let (goods, people) = (&self.goods.book, &self.people.book);
+            forces.write_row(self.core.date, goods, people, &mut row);
         }
         row
     }
@@ -249,7 +280,10 @@ impl Simulation {
         let error = "состояние всегда можно записать";
         let space = self.space.iter();
         let space = space.flat_map(|s| [(FIELD, s.field_bytes()), (SITES, s.site_bytes())]);
-        let forces = self.forces.iter().map(|forces| (FORCES, forces.encode()));
+        let forces = self.forces.iter().flat_map(|forces| {
+            let command = forces.encode_command().map(|bytes| (COMMAND, bytes));
+            [(FORCES, forces.encode())].into_iter().chain(command)
+        });
         [
             (CORE, postcard::to_allocvec(&self.core).expect(error)),
             (INPUTS, postcard::to_allocvec(&self.inputs).expect(error)),
@@ -328,11 +362,14 @@ impl Simulation {
             return Err(SimError::Stopped);
         }
         let date = self.core.date.next();
+        let before = self.forces.as_ref().map_or(0, Forces::count);
         let frame = self.run_phases(date).map_err(|source| {
             self.stopped = true;
             SimError::Day { date, source }
         })?;
         self.core.date = date;
+        let forces = self.forces.iter();
+        let added = forces.flat_map(|forces| forces.series(before)).collect();
         let (events, closed) = self.core.journal.drain();
         let (hashes, row) = rayon::join(|| self.hashes(), || self.row());
         Ok(DayRecord {
@@ -341,7 +378,7 @@ impl Simulation {
             events,
             closed,
             row,
-            added: Vec::new(),
+            added,
             frame,
         })
     }
@@ -355,6 +392,16 @@ impl Simulation {
         self.open(date, &rng)?;
         self.settle(Phase::Open, date, &rng)?;
         if let Some(forces) = &mut self.forces {
+            forces.open_day(date);
+            forces.report(date, &rng, &mut self.core.journal);
+            let mut today = Today {
+                date,
+                goods: &mut self.goods.book,
+                people: &mut self.people.book,
+                journal: &mut self.core.journal,
+            };
+            forces.decide(&mut today);
+            forces.carry_out(&mut today)?;
             forces.discharge(&mut self.people.book)?;
             let journal = &mut self.core.journal;
             forces.plan(date, &self.goods.book, &self.people.book, journal);

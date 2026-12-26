@@ -4,6 +4,7 @@
 mod explain;
 pub mod forces;
 pub mod front;
+pub mod orders;
 pub mod view;
 
 pub use explain::{

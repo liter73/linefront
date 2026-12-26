@@ -9,23 +9,28 @@
 //! | `forces_use.csv` | расход товаров в покое и при полном участии |
 //! | `forces_reserves.csv` | люди и техника у штабов сверх их собственного штата |
 //! | `forces_activity.csv` | участие в боевых действиях, пока его не считает модель |
+//! | `forces_orders.csv` | распоряжения с датами, которые отдадут штабы |
 
-use super::forces::{Activity, Army, ForcesSetup, Opening};
+use super::forces::{
+    Activity, Army, CommandSetup, ForcesSetup, NewFormation, Opening, PlannedOrder, Transit,
+};
 use super::{AssetInfo, BookSetup};
 use lf_core::book::{Account, AccountKind};
 use lf_core::condition::{Factor, Focus};
 use lf_core::date::SimDate;
+use lf_core::directive::{Item, Order};
 use lf_core::id::{
     EquipmentId, EstablishmentId, FormationId, GoodId, Id, OrgTypeId, PersonClassId, StateId, Table,
 };
 use lf_core::num::{Amount, NumError, People, Qty, Share, allocate};
+use lf_military::command::CommandRules;
 use lf_military::org::{
     CommandKind, Establishment, Formation, Headquarters, OrderKind, OrgType, Organization, Status,
 };
 use lf_military::state::{FormationState, StateRules};
 use lf_military::supply::{Consumer, Equipment, Norms, Stock, Strength, Use};
 use lf_world::table::{Loader, MAIN, Row, Sheet, TableError, file_error, keys, lookup};
-use lf_world::{Role, World};
+use lf_world::{Role, State, World};
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -35,6 +40,7 @@ const LINKS: &str = "forces_links.csv";
 const USES: &str = "forces_use.csv";
 const RESERVES: &str = "forces_reserves.csv";
 const ACTIVITY: &str = "forces_activity.csv";
+const ORDERS: &str = "forces_orders.csv";
 
 /// Раздел `[forces]` главного файла.
 #[derive(Deserialize)]
@@ -47,6 +53,8 @@ pub(super) struct ForcesEntry {
     recruits: BTreeMap<String, f64>,
     state: StateEntry,
     ability: AbilityEntry,
+    /// Без этого раздела штабы ничего не узнают и не решают.
+    command: Option<CommandEntry>,
     #[serde(default)]
     army: Vec<ArmyEntry>,
     #[serde(default)]
@@ -82,6 +90,23 @@ struct AbilityEntry {
     training: f64,
     cohesion: f64,
     freshness: f64,
+}
+
+/// Как командуют штабы, см. `CommandRules`.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CommandEntry {
+    error: f64,
+    alarm: f64,
+    gap: f64,
+    floor: f64,
+    tired: f64,
+    rested: f64,
+    hungry: f64,
+    fed: f64,
+    kept: f64,
+    transfer_days: u32,
+    patience_days: u32,
 }
 
 #[derive(Deserialize)]
@@ -123,13 +148,6 @@ struct StockEntry {
     depot_days: u32,
 }
 
-/// Человек или машина: то, что положено по штату.
-#[derive(Clone, Copy)]
-enum Item {
-    People(PersonClassId),
-    Equipment(EquipmentId),
-}
-
 pub(super) fn read(
     entry: ForcesEntry,
     world: Option<&World>,
@@ -137,7 +155,7 @@ pub(super) fn read(
     goods: &mut BookSetup<GoodId>,
     people: &mut BookSetup<PersonClassId>,
     files: &mut Loader<'_>,
-) -> Result<ForcesSetup, TableError> {
+) -> Result<(ForcesSetup, Option<CommandSetup>), TableError> {
     files.numbers()?;
     let world = world.ok_or_else(|| fail("войска описаны, а стран и карты в сценарии нет"))?;
     let types = types(entry.org_type)?;
@@ -177,6 +195,7 @@ pub(super) fn read(
     norms.establishments = establishments(files, &people.assets, &norms.equipment)?;
     let recruits = recruits(&entry.recruits, &people.assets, &norms.establishments)?;
     let rules = rules(entry.state, &entry.ability, recruits, &classes)?;
+    let command = entry.command.map(command_rules).transpose()?;
 
     let mut reader = Reader {
         types,
@@ -195,7 +214,18 @@ pub(super) fn read(
     reader.links(files, &formations)?;
     reader.reserves(files, &formations, &classes, &machines)?;
     reader.stocks();
-    Ok(ForcesSetup {
+    let command = match command {
+        Some(rules) => {
+            let (orders, future) = reader.orders(files, formations.clone(), &classes, &machines)?;
+            Some(CommandSetup {
+                rules,
+                transit: reader.transit(&future)?,
+                orders,
+            })
+        }
+        None => None,
+    };
+    let forces = ForcesSetup {
         activity: activity(files, &formations)?,
         types: reader.types,
         norms: reader.norms,
@@ -203,7 +233,28 @@ pub(super) fn read(
         armies: reader.armies,
         organization: reader.organization,
         opening: reader.opening,
-    })
+    };
+    Ok((forces, command))
+}
+
+fn command_rules(entry: CommandEntry) -> Result<CommandRules, TableError> {
+    let rules = CommandRules {
+        error: entry.error,
+        alarm: entry.alarm,
+        gap: entry.gap,
+        floor: entry.floor,
+        tired: entry.tired,
+        rested: entry.rested,
+        hungry: entry.hungry,
+        fed: entry.fed,
+        kept: entry.kept,
+        transfer_days: entry.transfer_days,
+        patience_days: entry.patience_days,
+    };
+    rules
+        .validate()
+        .map_err(|message| fail(format!("[forces.command] {message}")))?;
+    Ok(rules)
 }
 
 fn fail(message: impl Into<String>) -> TableError {
@@ -254,7 +305,7 @@ fn types(entries: Vec<OrgTypeEntry>) -> Result<Table<OrgTypeId, OrgType>, TableE
     }
     let read = |entry: OrgTypeEntry| {
         let headquarters = match (entry.capacity, entry.delay_days, entry.may) {
-            (Some(capacity), Some(delay_days), Some(may)) if capacity > 0 => Some(Headquarters {
+            (Some(capacity @ 1..), Some(delay_days @ 1..), Some(may)) => Some(Headquarters {
                 capacity,
                 delay_days,
                 may,
@@ -262,7 +313,7 @@ fn types(entries: Vec<OrgTypeEntry>) -> Result<Table<OrgTypeId, OrgType>, TableE
             (None, None, None) => None,
             _ => {
                 return Err(fail(format!(
-                    "вид организации «{}»: для штаба нужны capacity больше нуля, delay_days и may",
+                    "вид организации «{}»: для штаба нужны capacity и delay_days не меньше 1 и may",
                     entry.key
                 )));
             }
@@ -715,12 +766,7 @@ impl Reader<'_> {
         let Some(sheet) = files.sheet(RESERVES, &["formation", "item", "count"])? else {
             return Ok(());
         };
-        let people = classes.iter().map(|(key, id)| (key, Item::People(*id)));
-        let equipment = machines.iter().map(|(key, id)| (key, Item::Equipment(*id)));
-        let items: BTreeMap<String, Item> = people
-            .chain(equipment)
-            .map(|(key, item)| (key.clone(), item))
-            .collect();
+        let items = items(classes, machines);
         for row in sheet.rows() {
             let holder =
                 row.lookup("ключ подразделения", row.required("formation")?, formations)?;
@@ -766,6 +812,364 @@ impl Reader<'_> {
             }
         }
     }
+
+    /// Счета людей и техники в дороге. Дорога и штабы могут держать всё, что есть в штатах их
+    /// страны: штаб собирает резерв и для подчинённых. `future` — структура после всех распоряжений
+    /// сценария.
+    fn transit(&mut self, future: &Organization) -> Result<Vec<Transit>, TableError> {
+        let mut roads = Vec::new();
+        for army in self.armies.clone() {
+            let state = &self.world.states[army.state];
+            let account = Account {
+                key: road_key(state),
+                name: format!("{}: в пути", state.name),
+                kind: AccountKind::Internal,
+            };
+            let road = Transit {
+                people: self.people.accounts.push(account.clone()),
+                goods: self.goods.accounts.push(account),
+            };
+            let staff = of_state(future, army.state);
+            let staff = staff.map(|row| &self.norms.establishments[row.establishment]);
+            let staff: Vec<&Establishment> = staff.collect();
+            let classes = staff.iter().flat_map(|staff| &staff.people);
+            let classes: BTreeSet<PersonClassId> = classes.map(|(class, _)| *class).collect();
+            let machines = staff.iter().flat_map(|staff| &staff.equipment);
+            let machines: BTreeSet<EquipmentId> = machines.map(|(class, _)| *class).collect();
+            let headquarters = |row: &&Formation| self.types[row.kind].headquarters.is_some();
+            let holders = of_state(&self.organization, army.state).filter(headquarters);
+            let mut holders: Vec<_> = holders.map(|row| (row.people, row.goods)).collect();
+            holders.push((road.people, road.goods));
+            let machines = machines.iter().map(|class| &self.norms.equipment[*class]);
+            let mut goods: Vec<GoodId> = machines.flat_map(|m| [m.ready, m.broken]).collect();
+            goods.extend(self.norms.stocks.iter().map(|stock| stock.good));
+            for (people, stock) in holders {
+                for class in &classes {
+                    add(&mut self.people.opening, people, *class, People::ZERO)
+                        .map_err(|error| fail(error.to_string()))?;
+                }
+                for good in &goods {
+                    add(&mut self.goods.opening, stock, *good, Qty::ZERO)
+                        .map_err(|error| fail(error.to_string()))?;
+                }
+            }
+            roads.push(road);
+        }
+        Ok(roads)
+    }
+
+    /// Распоряжения сценария и структура, которая из них получится. Чтобы ошибка в структуре
+    /// нашлась сразу, а не через полгода счёта, они выполняются на её копии.
+    fn orders(
+        &self,
+        files: &mut Loader<'_>,
+        mut formations: BTreeMap<String, FormationId>,
+        classes: &BTreeMap<String, PersonClassId>,
+        machines: &BTreeMap<String, EquipmentId>,
+    ) -> Result<(Vec<PlannedOrder>, Organization), TableError> {
+        let columns = [
+            "date",
+            "issuer",
+            "recipient",
+            "order",
+            "target",
+            "until",
+            "items",
+            "name",
+            "kind",
+            "establishment",
+            "origin",
+        ];
+        let mut organization = self.organization.clone();
+        let Some(sheet) = files.sheet(ORDERS, &columns)? else {
+            return Ok((Vec::new(), organization));
+        };
+        let words = OrderWords {
+            types: keys(&self.types, |kind| &kind.key),
+            establishments: keys(&self.norms.establishments, |staff| &staff.key),
+            items: items(classes, machines),
+        };
+        let mut orders: Vec<PlannedOrder> = Vec::new();
+        for row in sheet.rows() {
+            let order = words.read(&row, &mut formations)?;
+            if let Some(new) = order.creates.as_ref().filter(|new| self.is_taken(&new.key)) {
+                let message = format!("ключ «{}» уже занят другим счётом", new.key);
+                return Err(row.error(message));
+            }
+            let last = orders.last().map_or(self.start, |order| order.date);
+            if order.date < last || order.date <= self.start {
+                return Err(row.error(format!(
+                    "дата {} не позже начала мира или раньше предыдущей строки",
+                    order.date
+                )));
+            }
+            self.rehearse(&mut organization, &order)
+                .map_err(|message| row.error(message))?;
+            orders.push(order);
+        }
+        Ok((orders, organization))
+    }
+
+    /// Есть ли счёт с таким ключом. У нового подразделения будут свои счета, и их ищут по ключу.
+    fn is_taken(&self, key: &str) -> bool {
+        let people = self.people.accounts.iter().map(|(_, account)| account);
+        let goods = self.goods.accounts.iter().map(|(_, account)| account);
+        let mut roads = self
+            .armies
+            .iter()
+            .map(|army| &self.world.states[army.state]);
+        people.chain(goods).any(|account| account.key == key)
+            || roads.any(|state| road_key(state) == key)
+    }
+
+    /// Выполняет распоряжение на копии структуры в день, когда оно дойдёт.
+    fn rehearse(&self, organization: &mut Organization, plan: &PlannedOrder) -> Result<(), String> {
+        let key = |organization: &Organization, id: FormationId| {
+            organization.formations()[id].key.clone()
+        };
+        let kind = self.types[organization.formations()[plan.issuer].kind].clone();
+        let headquarters = kind
+            .headquarters
+            .filter(|staff| staff.may.contains(&plan.order.kind()));
+        let Some(headquarters) = headquarters else {
+            let issuer = key(organization, plan.issuer);
+            return Err(format!(
+                "«{issuer}» ({}) не вправе отдать такое распоряжение, см. may",
+                kind.name
+            ));
+        };
+        let date = plan.date.add_days(headquarters.delay_days as i32);
+        let recipient = plan.recipient;
+        if !organization.is_alive(recipient, date) {
+            let key = key(organization, recipient);
+            return Err(format!(
+                "«{key}» на {date} не существует или расформировывается"
+            ));
+        }
+        let itself = matches!(plan.order, Order::Form { .. } | Order::Group { .. });
+        if recipient == plan.issuer && !itself {
+            let key = key(organization, recipient);
+            return Err(format!("«{key}» не может приказать это самому себе"));
+        }
+        if let Order::HandOver { to, .. } | Order::Disband { into: to } = plan.order {
+            let state = |id: FormationId| organization.formations()[id].state;
+            let key = key(organization, to);
+            if to == recipient {
+                return Err(format!("«{key}» не может передать что-то самому себе"));
+            }
+            if state(to) != state(recipient) {
+                return Err(format!("«{key}» принадлежит другой стране"));
+            }
+        }
+        let structure = organization.structure(date);
+        if recipient != plan.issuer && !structure.chiefs(recipient).any(|id| id == plan.issuer) {
+            let (issuer, recipient) =
+                (key(organization, plan.issuer), key(organization, recipient));
+            return Err(format!("«{issuer}» на {date} не командует «{recipient}»"));
+        }
+        let types = &self.types;
+        let text = |error: lf_military::org::OrgError| error.to_string();
+        match &plan.order {
+            Order::Form { .. } => {
+                let new = plan
+                    .creates
+                    .as_ref()
+                    .expect("у «сформировать» есть описание");
+                let above = &organization.formations()[recipient];
+                let formation = new.formation(above, date);
+                let senior = [(CommandKind::Administrative, recipient)];
+                organization
+                    .create(types, formation, &senior, date)
+                    .map_err(text)?;
+            }
+            Order::Reassign { kind, senior } => organization
+                .reassign(types, recipient, *kind, Some(*senior), date)
+                .map_err(text)?,
+            Order::Group { members, until } => organization
+                .group(types, recipient, members, date, *until)
+                .map_err(text)?,
+            Order::Disband { .. } => {
+                organization.begin_disband(recipient, date).map_err(text)?;
+                organization.finish_disband(recipient, date).map_err(text)?;
+            }
+            Order::Replenish { .. } | Order::HandOver { .. } | Order::Restore | Order::Priority => {
+            }
+        }
+        for id in plan.order.others() {
+            if !organization.is_alive(*id, date) {
+                let key = key(organization, *id);
+                return Err(format!(
+                    "«{key}» на {date} не существует или расформировывается"
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Ключ счёта, на котором лежит то, что в пути.
+fn road_key(state: &State) -> String {
+    format!("{}.transit", state.key)
+}
+
+/// Слова, которые встречаются в таблице распоряжений.
+struct OrderWords {
+    types: BTreeMap<String, OrgTypeId>,
+    establishments: BTreeMap<String, EstablishmentId>,
+    items: BTreeMap<String, Item>,
+}
+
+impl OrderWords {
+    /// Читает строку. Новое подразделение сразу попадает в `formations`: следующие строки могут на
+    /// него ссылаться.
+    fn read(
+        &self,
+        row: &Row<'_>,
+        formations: &mut BTreeMap<String, FormationId>,
+    ) -> Result<PlannedOrder, TableError> {
+        const KINDS: [(&str, &[&str]); 8] = [
+            ("replenish", &["items"]),
+            ("hand_over", &["target", "items"]),
+            ("restore", &[]),
+            ("priority", &[]),
+            ("reassign", &["target", "kind"]),
+            (
+                "form",
+                &["target", "name", "kind", "establishment", "origin"],
+            ),
+            ("disband", &["target"]),
+            ("group", &["target", "until"]),
+        ];
+        let known: BTreeMap<String, usize> = (KINDS.iter().enumerate())
+            .map(|(index, (word, _))| ((*word).to_owned(), index))
+            .collect();
+        let (word, columns) = KINDS[row.lookup("распоряжение", row.required("order")?, &known)?];
+        let all = KINDS.iter().flat_map(|(_, columns)| *columns);
+        let mut extra = all.filter(|column| !columns.contains(column));
+        if let Some(column) = extra.find(|column| row.optional(column).is_some()) {
+            return Err(row.error(format!("распоряжению «{word}» столбец «{column}» не нужен")));
+        }
+        let date = |column: &str| {
+            let empty = || row.error(format!("столбец «{column}» не заполнен"));
+            row.date(column)?.ok_or_else(empty)
+        };
+        let find = |key: &str| row.lookup("ключ подразделения", key, formations);
+        let target = || find(row.required("target")?);
+        let list = |column: &str| -> Result<Vec<FormationId>, TableError> {
+            let keys = row.optional(column).unwrap_or_default();
+            keys.split_whitespace().map(find).collect()
+        };
+        let mut creates = None;
+        let order = match word {
+            "replenish" => Order::Replenish {
+                items: self.items(row)?,
+            },
+            "hand_over" => Order::HandOver {
+                to: target()?,
+                items: self.items(row)?,
+            },
+            "restore" => Order::Restore,
+            "priority" => Order::Priority,
+            "reassign" => Order::Reassign {
+                senior: target()?,
+                kind: link_kind(row, row.required("kind")?)?,
+            },
+            "form" => {
+                let key = row.required("target")?.to_owned();
+                if formations.contains_key(&key) {
+                    return Err(row.error(format!("подразделение «{key}» уже есть")));
+                }
+                let staff = row.required("establishment")?;
+                creates = Some(NewFormation {
+                    name: row.required("name")?.to_owned(),
+                    kind: row.lookup("вид организации", row.required("kind")?, &self.types)?,
+                    establishment: row.lookup("штат", staff, &self.establishments)?,
+                    origin: list("origin")?,
+                    key,
+                });
+                Order::Form {
+                    formation: FormationId::from_index(formations.len()),
+                }
+            }
+            "disband" => Order::Disband { into: target()? },
+            _ => {
+                let members = list("target")?;
+                if members.is_empty() {
+                    return Err(row.error("столбец «target» не заполнен"));
+                }
+                Order::Group {
+                    members,
+                    until: date("until")?,
+                }
+            }
+        };
+        let plan = PlannedOrder {
+            date: date("date")?,
+            issuer: find(row.required("issuer")?)?,
+            recipient: find(row.required("recipient")?)?,
+            order,
+            creates,
+        };
+        if let Some(new) = &plan.creates {
+            formations.insert(new.key.clone(), FormationId::from_index(formations.len()));
+        }
+        Ok(plan)
+    }
+
+    /// Список вида «contract 200; tank 5».
+    fn items(&self, row: &Row<'_>) -> Result<Vec<(Item, i64)>, TableError> {
+        let mut items: Vec<(Item, i64)> = Vec::new();
+        for part in row.required("items")?.split(';') {
+            let words: Vec<&str> = part.split_whitespace().collect();
+            let count = |text: &str| text.parse::<u32>().ok().filter(|count| *count > 0);
+            let (key, count) = match words[..] {
+                [key, count_text] if count(count_text).is_some() => (key, count(count_text)),
+                _ => (part, None),
+            };
+            let Some(count) = count else {
+                let text = format!(
+                    "«{}»: нужен вид и число, например «contract 200; tank 5»",
+                    key.trim()
+                );
+                return Err(row.error(text));
+            };
+            let item = row.lookup("вид людей или техники", key, &self.items)?;
+            if items.iter().any(|(other, _)| *other == item) {
+                return Err(row.error(format!("«{key}» указан дважды")));
+            }
+            items.push((item, i64::from(count)));
+        }
+        Ok(items)
+    }
+}
+
+/// Вид подчинения, который можно изменить распоряжением.
+fn link_kind(row: &Row<'_>, word: &str) -> Result<CommandKind, TableError> {
+    match word {
+        "administrative" => Ok(CommandKind::Administrative),
+        "operational" => Ok(CommandKind::Operational),
+        "support" => Ok(CommandKind::Support),
+        other => Err(row.error(format!(
+            "вид подчинения «{other}» неизвестен, допустимы administrative, operational и support"
+        ))),
+    }
+}
+
+/// Люди и машины по ключам их видов.
+fn items(
+    classes: &BTreeMap<String, PersonClassId>,
+    machines: &BTreeMap<String, EquipmentId>,
+) -> BTreeMap<String, Item> {
+    let people = classes.iter().map(|(key, id)| (key, Item::People(*id)));
+    let equipment = machines.iter().map(|(key, id)| (key, Item::Equipment(*id)));
+    let all = people.chain(equipment);
+    all.map(|(key, item)| (key.clone(), item)).collect()
+}
+
+fn of_state(organization: &Organization, state: StateId) -> impl Iterator<Item = &Formation> {
+    let all = organization.formations().iter();
+    all.map(|(_, formation)| formation)
+        .filter(move |formation| formation.state == state)
 }
 
 /// Прибавляет к начальному остатку, если он уже есть.

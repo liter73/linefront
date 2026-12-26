@@ -1,15 +1,16 @@
 //! Войска словами: дерево подчинения, карточка подразделения и объяснение готовности.
 
-use super::{event_text, signed, whole, write_cause, write_table};
+use super::orders::short_text;
+use super::{LIST, event_text, signed, whole, write_cause, write_table};
 use lf_analytics::AbilityChange;
-use lf_analytics::forces::{Fill, Row, UnitView};
+use lf_analytics::forces::{Fill, Row, Status, UnitView};
 use lf_core::condition::{Factor, Focus, Term};
 use lf_core::date::SimDate;
 use lf_core::id::{FormationId, StateId};
-use lf_core::journal::{Event, EventKind};
 use lf_core::num::{Amount, Qty, format_scaled};
+use lf_session::Session;
+use lf_sim::Forces;
 use lf_sim::scenario::Scenario;
-use lf_sim::{Forces, PlayerInput};
 use std::fmt::Write;
 
 fn number(count: i64) -> String {
@@ -57,6 +58,17 @@ fn state_name(scenario: &Scenario, state: StateId) -> &str {
     state.map_or("", |state| &state.name)
 }
 
+/// Чем подразделение занято, если оно не действует как обычно.
+fn status_name(status: Status) -> Option<&'static str> {
+    match status {
+        Status::Forming => Some("собирается"),
+        Status::Restoring => Some("восстанавливает силы"),
+        Status::Disbanding => Some("расформировывается"),
+        Status::Disbanded => Some("расформировано"),
+        Status::Active => None,
+    }
+}
+
 /// Дерево подчинения одной или всех стран.
 pub fn forces_text(
     scenario: &Scenario,
@@ -75,8 +87,10 @@ pub fn forces_text(
         let mut table: Vec<[String; 6]> = rows
             .map(|row| {
                 let (unit, branch) = (&formations[row.id], &row.branch);
+                let status = status_name(row.status);
+                let status = status.map_or_else(String::new, |name| format!(" ({name})"));
                 [
-                    format!("{}{}", "  ".repeat(row.depth), unit.name),
+                    format!("{}{}{status}", "  ".repeat(row.depth), unit.name),
                     filled(branch.people),
                     filled(branch.machines),
                     percent(branch.ability),
@@ -127,6 +141,17 @@ pub fn unit_text(scenario: &Scenario, forces: &Forces, view: &UnitView) -> Strin
             filled(view.branch.machines),
             percent(view.branch.ability)
         );
+    }
+    if let Some(office) = view.office {
+        let _ = writeln!(
+            out,
+            "Штаб: самой старой сводке дней {}, не успел сделать за день {}",
+            office.report_age,
+            percent(office.overload)
+        );
+    }
+    if let Some(status) = status_name(view.status) {
+        let _ = writeln!(out, "Сейчас {status}, поэтому в боях не участвует");
     }
     let _ = writeln!(
         out,
@@ -215,12 +240,8 @@ pub fn unit_text(scenario: &Scenario, forces: &Forces, view: &UnitView) -> Strin
 }
 
 /// Почему изменилась готовность подразделения.
-pub fn ability_text(
-    scenario: &Scenario,
-    forces: &Forces,
-    inputs: &[PlayerInput],
-    found: &AbilityChange,
-) -> String {
+pub fn ability_text(session: &Session, forces: &Forces, found: &AbilityChange) -> String {
+    let scenario = &session.scenario;
     let goods = found.short.iter().map(|good| &scenario.goods.assets[*good]);
     let goods: Vec<&str> = goods.map(|info| info.name.as_str()).collect();
     let goods = goods.join(", ");
@@ -246,13 +267,24 @@ pub fn ability_text(
     if !found.causes.is_empty() {
         let _ = writeln!(out, "\nПочему не хватало снабжения:");
         for cause in &found.causes {
-            write_cause(&mut out, scenario, inputs, cause, None, 0);
+            write_cause(&mut out, session, cause, None, 0);
+        }
+    }
+    if !found.orders.is_empty() {
+        let _ = writeln!(out, "\nРаспоряжения:");
+        // Подробности о каждом покажет команда orders.
+        let skipped = found.orders.len().saturating_sub(LIST);
+        if skipped > 0 {
+            let _ = writeln!(out, "  … раньше было ещё {skipped}");
+        }
+        for story in &found.orders[skipped..] {
+            let _ = writeln!(out, "  {}", short_text(session, story));
         }
     }
     if !found.tasks.is_empty() {
         let _ = writeln!(out, "\nКогда менялось главное дело:");
         for event in &found.tasks {
-            let _ = writeln!(out, "  {}", event_text(scenario, event));
+            let _ = writeln!(out, "  {}", event_text(session, event));
         }
     }
     out
@@ -303,7 +335,11 @@ fn note(found: &AbilityChange, factor: Factor, goods: &str) -> String {
     match factor {
         Factor::People => {
             let (arrived, left) = (number(found.arrived), number(found.left));
-            format!("пришло {arrived}, ушло {left}")
+            let sent = match found.sent {
+                0 => String::new(),
+                sent => format!(", передано другим {}", number(sent)),
+            };
+            format!("пришло {arrived}, ушло {left}{sent}")
         }
         Factor::Equipment => {
             let [[_, before], [_, after]] = found.machines;
@@ -327,23 +363,5 @@ fn note(found: &AbilityChange, factor: Factor, goods: &str) -> String {
             term(Term::Rest),
             percent(found.activity)
         ),
-    }
-}
-
-pub(super) fn formation_event_text(scenario: &Scenario, event: &Event, id: FormationId) -> String {
-    let forces = scenario.forces.as_ref();
-    let unit = forces.and_then(|forces| forces.organization.formations().get(id));
-    let name = unit.map_or("", |unit| &unit.name);
-    let date = event.date;
-    match event.kind {
-        EventKind::FocusChanged { to } => {
-            let task = match to {
-                Focus::Study => "учёбой",
-                Focus::Repair => "ремонтом техники",
-                Focus::Rest => "отдыхом",
-            };
-            format!("{date}: «{name}» занимается прежде всего {task}")
-        }
-        _ => format!("{date}: событие подразделения «{name}»"),
     }
 }

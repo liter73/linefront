@@ -36,6 +36,27 @@ fn world() -> (tempfile::TempDir, String) {
     (folder, scenario.to_str().unwrap().to_owned())
 }
 
+/// `head` закрывает вывод, не дочитав до конца. Для программы это не ошибка, а посчитанное остаётся
+/// в файле.
+#[test]
+fn a_closed_output_is_not_an_error() {
+    let (folder, scenario) = world();
+    let at = folder.path();
+    let new = ["new", "--scenario", &scenario, "--out", FILE];
+    let run = ["run", FILE, "--days", "3"];
+    for args in [&["--help"][..], &new, &run, &["inspect", FILE]] {
+        let (reader, writer) = std::io::pipe().unwrap();
+        drop(reader);
+        let mut command = Command::new(env!("CARGO_BIN_EXE_linefront"));
+        let output = command.current_dir(at).args(args).stdout(writer).output();
+        let output = output.unwrap();
+        let errors = String::from_utf8(output.stderr).unwrap();
+        assert!(output.status.success(), "{args:?}: {errors}");
+        assert!(!errors.contains("panicked"), "{args:?}: {errors}");
+    }
+    ok(at, &["verify", FILE, "--replay"]);
+}
+
 #[test]
 fn whole_story_from_new_to_verify() {
     let (folder, scenario) = world();
@@ -284,6 +305,138 @@ fn explain_unit_reaches_the_cause() {
     let text = ok(at, &["explain", "мир", "--subject", "unit:east.r11"]);
     assert!(text.contains("всего хватало"), "{text}");
     assert!(!text.contains("Почему не хватало снабжения"), "{text}");
+}
+
+/// Каждое распоряжение рассказано до конца: кто приказал, что ответили, что привезли и чем
+/// кончилось. Распоряжения отданы в первый же день, пока штабы ещё не взялись за дело сами.
+/// Мир, созданный до штабов, не должен выглядеть как мир, где просто ничего не приказали.
+#[test]
+fn a_world_without_headquarters_says_so() {
+    let folder = map_to_edit();
+    let at = folder.path();
+    let main = at.join("карта/scenario.toml");
+    let text = std::fs::read_to_string(&main).unwrap();
+    let from = text.find("[forces.command]").unwrap();
+    let until = from + text[from..].find("[[").unwrap();
+    std::fs::write(&main, [&text[..from], &text[until..]].concat()).unwrap();
+    ok(at, &["new", "--scenario", "карта", "--out", "мир"]);
+    let text = ok(at, &["orders", "мир"]);
+    assert!(text.contains("В этом мире штабы не приказывают"), "{text}");
+}
+
+#[test]
+fn orders_tell_the_story() {
+    let folder = map_to_edit();
+    let at = folder.path();
+    let rows = "date,issuer,recipient,order,target,until,items,name,kind,establishment,origin\n\
+                2000-01-02,west.hq,west.b23,replenish,,,contract 500; tank 5,,,,\n\
+                2000-01-02,west.hq,west.c2,replenish,,,contract 5000,,,,\n\
+                2000-01-02,west.hq,west.b13,restore,,,,,,,\n\
+                2000-01-02,east.hq,east.a2,form,east.r34,,,34-й полк,regiment,east.tank,east.r31\n\
+                2000-01-02,east.hq,east.r31,hand_over,east.r34,,sergeant 210; contract 750,,,,\n";
+    std::fs::write(at.join("карта/forces_orders.csv"), rows).unwrap();
+    let main = at.join("карта/scenario.toml");
+    let text = std::fs::read_to_string(&main).unwrap();
+    let source = "\n[[table]]\nfile = \"forces_orders.csv\"\nsource = \"тест\"\n\
+                  as_of = \"2026-12-26\"\nlicense = \"тест\"\nconfidence = \"assumption\"\n";
+    std::fs::write(&main, text + source).unwrap();
+    ok(at, &["new", "--scenario", "карта", "--out", "мир"]);
+    let text = ok(at, &["orders", "мир"]);
+    assert!(text.contains("Распоряжений за это время не было"), "{text}");
+    ok(at, &["run", "мир", "--days", "50"]);
+
+    // Рассказ об одном распоряжении: от строки с датой до пустой строки.
+    let story = |args: &[&str], head: &str| {
+        let text = ok(at, args);
+        let start = text.find(head);
+        let start = start.unwrap_or_else(|| panic!("нет «{head}»:\n{text}"));
+        let story = text[start..].split("\n\n").next().unwrap().to_owned();
+        let lines = story.lines().map(|line| line.trim().to_owned());
+        lines.collect::<Vec<_>>()
+    };
+    let all = ["orders", "мир", "--since", "2000-01-01"];
+    let found = story(
+        &all,
+        "2000-01-02  Командование войск Запада → 23-я механизированная бригада",
+    );
+    let expected = [
+        "принять пополнение: Солдаты по контракту 500, Танки 5",
+        "Почему: так задано сценарием",
+        "2000-01-03: принято",
+        "2000-01-08: приехало:",
+    ];
+    assert_eq!(found.len(), 5, "{found:?}");
+    for (line, start) in found[1..].iter().zip(expected) {
+        assert!(line.starts_with(start), "{line}");
+    }
+    assert!(found[4].ends_with("исполнено"), "{found:?}");
+    let found = story(&all, "2000-01-02  Командование войск Запада → 2-й корпус");
+    assert!(found[4].ends_with("исполнено частично"), "{found:?}");
+    let refused = "2000-01-02  Командование войск Запада → 13-я танковая бригада";
+    let found = story(&all, refused);
+    assert_eq!(found[3], "2000-01-03: отказ, силы уже восстановлены");
+    let found = story(
+        &all,
+        "2000-01-02  Приграничный округ → 31-й стрелковый полк",
+    );
+    assert!(
+        found
+            .iter()
+            .any(|line| line.contains("лишнее едет в «31-й стрелковый полк»")),
+        "{found:?}"
+    );
+
+    // Свои решения штабы объясняют сводкой, а рядом стоит правда.
+    let text = ok(at, &all);
+    assert!(text.contains(" по сводке за 2000-"), "{text}");
+    assert!(text.contains("на самом деле накануне было"), "{text}");
+    // Без даты показан только конец списка, и это сказано.
+    let text = ok(at, &["orders", "мир"]);
+    assert!(text.contains("Показаны последние 20"), "{text}");
+    let only = ok(
+        at,
+        &[
+            "orders",
+            "мир",
+            "--unit",
+            "west.b13",
+            "--since",
+            "2000-01-01",
+        ],
+    );
+    assert!(
+        only.contains("13-я танковая бригада") && !only.contains("полк"),
+        "{only}"
+    );
+
+    // Подразделение, которого в сценарии не было, знают все команды.
+    let text = ok(at, &["forces", "мир", "--unit", "east.r34"]);
+    assert!(
+        text.contains("34-й полк (east.r34), Восточный союз"),
+        "{text}"
+    );
+    let text = ok(
+        at,
+        &["explain", "мир", "--subject", "people:east.r34/contract"],
+    );
+    let steps = [
+        "Солдаты по контракту, 34-й полк: 0 →",
+        "привезли по распоряжениям",
+        "в «34-й полк» из «31-й стрелковый полк» приехало",
+        "распоряжение штаба «Приграничный округ» подразделению «31-й стрелковый полк»",
+        "└ так задано сценарием",
+    ];
+    let mut rest = text.as_str();
+    for step in steps {
+        let at = rest.find(step);
+        rest = &rest[at.unwrap_or_else(|| panic!("нет «{step}»:\n{text}"))..];
+    }
+    let text = ok(at, &["explain", "мир", "--subject", "unit:west.b23"]);
+    let line =
+        "2000-01-02: «Командование войск Запада» приказывает «23-я механизированная бригада»";
+    assert!(text.contains(line), "{text}");
+    let text = fails(at, &["orders", "мир", "--unit", "west.b2"]);
+    assert!(text.contains("неизвестный ключ подразделения"), "{text}");
 }
 
 #[test]
