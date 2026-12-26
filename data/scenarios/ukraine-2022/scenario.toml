@@ -116,7 +116,7 @@ confidence = "estimated"
 
 [[table]]
 file = "relief.png"
-source = "Copernicus DEM GLO-90, среднее по клетке 1 км"
-as_of = "2021-04-01"
+source = "Copernicus DEM GLO-90, выпуск 2021 года, среднее по клетке 1 км"
+as_of = "2021"
 license = "свободная, с указанием источника"
 confidence = "confirmed"

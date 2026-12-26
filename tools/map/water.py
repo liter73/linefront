@@ -11,7 +11,7 @@ import shapely
 from scipy import ndimage
 
 from sources import Sources, russian, shapes_of
-from theatre import CELL, FRAME, HEIGHT, WIDTH, km2, project
+from theatre import CELL, FRAME, HEIGHT, WIDTH, project
 
 # Водоём закрыт для линии там, где он шире километра, если такой воды не меньше 20 км².
 WIDE = 1000.0

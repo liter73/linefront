@@ -8,7 +8,6 @@
 
 import argparse
 import csv
-import json
 import time
 from pathlib import Path
 
@@ -21,7 +20,7 @@ from control import held
 from network import network
 from relief import relief, write_relief
 from sources import Sources
-from theatre import FRAME, unproject, write_features
+from theatre import write_features
 from water import water
 
 FOLDER = Path(__file__).parents[2] / "data" / "scenarios" / "ukraine-2022"
