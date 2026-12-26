@@ -70,8 +70,10 @@ struct CoreState {
 }
 
 /// Разделы состояния, которые отдаёт `sections`. `FIELD` и `SITES` есть только у мира с картой,
-/// `FORCES` только у мира с войсками.
-pub const SECTIONS: [&str; 8] = [CORE, INPUTS, GOODS, MONEY, PEOPLE, FIELD, SITES, FORCES];
+/// `FORCES` только у мира с войсками, `COMMAND` — если сценарий описывает их штабы.
+pub const SECTIONS: [&str; 9] = [
+    CORE, INPUTS, GOODS, MONEY, PEOPLE, FIELD, SITES, FORCES, COMMAND,
+];
 
 const CORE: &str = "core";
 const INPUTS: &str = "inputs";
@@ -81,6 +83,7 @@ const PEOPLE: &str = "people";
 const FIELD: &str = "field";
 const SITES: &str = "sites";
 const FORCES: &str = "forces";
+const COMMAND: &str = "command";
 const SECTION_VERSION: u32 = 1;
 
 pub struct Simulation {
@@ -107,8 +110,10 @@ impl Simulation {
             .transpose()?;
         let goods = System::new(&scenario.goods, start).map_err(opening)?;
         let people = System::new(&scenario.people, start).map_err(opening)?;
-        let forces = scenario.forces.as_ref();
-        let forces = forces.map(|setup| Forces::new(setup, start, &goods.book, &people.book));
+        let forces = scenario.forces.as_ref().map(|setup| {
+            let command = scenario.command.as_ref();
+            Forces::new(setup, command, start, &goods.book, &people.book)
+        });
         Ok(Self {
             core: CoreState {
                 date: start,
@@ -160,8 +165,13 @@ impl Simulation {
         let people = System::restore(&scenario.people, bytes(PEOPLE)?).map_err(named(PEOPLE))?;
         let forces = match &scenario.forces {
             Some(setup) => {
-                let state = bytes(FORCES)?;
-                let restored = Forces::restore(setup, state, core.date, &goods.book, &people.book);
+                let command = match &scenario.command {
+                    Some(command) => Some((command, bytes(COMMAND)?)),
+                    None => None,
+                };
+                let (state, date) = (bytes(FORCES)?, core.date);
+                let restored =
+                    Forces::restore(setup, command, state, date, &goods.book, &people.book);
                 Some(restored.map_err(named(FORCES))?)
             }
             None => None,
@@ -249,7 +259,10 @@ impl Simulation {
         let error = "состояние всегда можно записать";
         let space = self.space.iter();
         let space = space.flat_map(|s| [(FIELD, s.field_bytes()), (SITES, s.site_bytes())]);
-        let forces = self.forces.iter().map(|forces| (FORCES, forces.encode()));
+        let forces = self.forces.iter().flat_map(|forces| {
+            let command = forces.encode_command().map(|bytes| (COMMAND, bytes));
+            [(FORCES, forces.encode())].into_iter().chain(command)
+        });
         [
             (CORE, postcard::to_allocvec(&self.core).expect(error)),
             (INPUTS, postcard::to_allocvec(&self.inputs).expect(error)),
@@ -355,6 +368,8 @@ impl Simulation {
         self.open(date, &rng)?;
         self.settle(Phase::Open, date, &rng)?;
         if let Some(forces) = &mut self.forces {
+            forces.open_day(date);
+            forces.report(date, &rng);
             forces.discharge(&mut self.people.book)?;
             let journal = &mut self.core.journal;
             forces.plan(date, &self.goods.book, &self.people.book, journal);

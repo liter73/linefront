@@ -86,7 +86,6 @@ impl Forces {
         people: &Book<PersonClassId>,
         journal: &mut Journal,
     ) {
-        self.structure = self.state.organization.structure(date);
         self.refresh(goods, people);
         self.levels = self.levels_on(date);
         if date.weekday() == 0 {

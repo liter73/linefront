@@ -46,7 +46,11 @@ fn migrations() -> Migrations {
         .fold(Migrations::default(), |all, name| all.with(name, &[]))
         .with(
             Scenario::SECTION,
-            &[Scenario::upgrade_from_1, Scenario::upgrade_from_2],
+            &[
+                Scenario::upgrade_from_1,
+                Scenario::upgrade_from_2,
+                Scenario::upgrade_from_3,
+            ],
         )
 }
 

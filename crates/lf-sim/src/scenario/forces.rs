@@ -8,6 +8,7 @@ use lf_core::id::{
     StockAccountId, Table,
 };
 use lf_core::num::Share;
+use lf_military::command::CommandRules;
 use lf_military::org::{OrgType, Organization};
 use lf_military::state::StateRules;
 use lf_military::supply::{Consumer, Norms};
@@ -24,6 +25,21 @@ pub struct ForcesSetup {
     pub organization: Organization,
     pub opening: Table<FormationId, Opening>,
     pub activity: Vec<Activity>,
+}
+
+/// Как командуют штабы.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CommandSetup {
+    pub rules: CommandRules,
+}
+
+impl CommandSetup {
+    pub(super) fn validate(&self, scenario: &Scenario) -> Result<(), String> {
+        if scenario.forces.is_none() {
+            return Err("командование описано, а войск нет".to_owned());
+        }
+        self.rules.validate()
+    }
 }
 
 /// Войска одной страны.

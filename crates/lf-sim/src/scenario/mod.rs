@@ -4,7 +4,7 @@ mod forces;
 mod parse;
 mod parse_forces;
 
-pub use forces::{Activity, Army, ForcesSetup, Opening};
+pub use forces::{Activity, Army, CommandSetup, ForcesSetup, Opening};
 pub use lf_world::table::{Confidence, Files, Provenance, closest};
 
 use crate::flow::FlowDef;
@@ -58,9 +58,12 @@ pub struct Scenario {
     pub people: BookSetup<PersonClassId>,
     /// Карта. У мира без географии её нет.
     pub world: Option<World>,
-    /// Войска. Новые части сценария стоят последними: так переход со старой версии раздела
-    /// дописывает их в конец.
     pub forces: Option<ForcesSetup>,
+    /// Как командуют штабы. Без этой части подразделения живут сами по себе.
+    ///
+    /// Новые части сценария стоят последними: так переход со старой версии раздела дописывает их
+    /// в конец.
+    pub command: Option<CommandSetup>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -80,7 +83,7 @@ pub enum ScenarioError {
 impl Scenario {
     /// Имя раздела, под которым сценарий хранится в файле сохранения.
     pub const SECTION: &'static str = "scenario";
-    const VERSION: u32 = 3;
+    const VERSION: u32 = 4;
     /// Так записано отсутствие необязательной части.
     const ABSENT: u8 = 0;
 
@@ -91,6 +94,11 @@ impl Scenario {
 
     /// Переход раздела с версии 2: в ней не было войск.
     pub fn upgrade_from_2(bytes: &[u8]) -> Result<Vec<u8>, String> {
+        Ok([bytes, &[Self::ABSENT]].concat())
+    }
+
+    /// Переход раздела с версии 3: войска в ней жили без штабов.
+    pub fn upgrade_from_3(bytes: &[u8]) -> Result<Vec<u8>, String> {
         Ok([bytes, &[Self::ABSENT]].concat())
     }
 
@@ -128,6 +136,10 @@ impl Scenario {
         self.forces
             .iter()
             .try_for_each(|forces| forces.validate(self))
+            .map_err(ScenarioError::Forces)?;
+        self.command
+            .iter()
+            .try_for_each(|command| command.validate(self))
             .map_err(ScenarioError::Forces)
     }
 }

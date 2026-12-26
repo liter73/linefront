@@ -10,7 +10,7 @@
 //! | `forces_reserves.csv` | люди и техника у штабов сверх их собственного штата |
 //! | `forces_activity.csv` | участие в боевых действиях, пока его не считает модель |
 
-use super::forces::{Activity, Army, ForcesSetup, Opening};
+use super::forces::{Activity, Army, CommandSetup, ForcesSetup, Opening};
 use super::{AssetInfo, BookSetup};
 use lf_core::book::{Account, AccountKind};
 use lf_core::condition::{Factor, Focus};
@@ -19,6 +19,7 @@ use lf_core::id::{
     EquipmentId, EstablishmentId, FormationId, GoodId, Id, OrgTypeId, PersonClassId, StateId, Table,
 };
 use lf_core::num::{Amount, NumError, People, Qty, Share, allocate};
+use lf_military::command::CommandRules;
 use lf_military::org::{
     CommandKind, Establishment, Formation, Headquarters, OrderKind, OrgType, Organization, Status,
 };
@@ -47,6 +48,8 @@ pub(super) struct ForcesEntry {
     recruits: BTreeMap<String, f64>,
     state: StateEntry,
     ability: AbilityEntry,
+    /// Без этого раздела штабы ничего не узнают и не решают.
+    command: Option<CommandEntry>,
     #[serde(default)]
     army: Vec<ArmyEntry>,
     #[serde(default)]
@@ -82,6 +85,14 @@ struct AbilityEntry {
     training: f64,
     cohesion: f64,
     freshness: f64,
+}
+
+/// Как командуют штабы, см. `CommandRules`.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CommandEntry {
+    error: f64,
+    alarm: f64,
 }
 
 #[derive(Deserialize)]
@@ -137,7 +148,7 @@ pub(super) fn read(
     goods: &mut BookSetup<GoodId>,
     people: &mut BookSetup<PersonClassId>,
     files: &mut Loader<'_>,
-) -> Result<ForcesSetup, TableError> {
+) -> Result<(ForcesSetup, Option<CommandSetup>), TableError> {
     files.numbers()?;
     let world = world.ok_or_else(|| fail("войска описаны, а стран и карты в сценарии нет"))?;
     let types = types(entry.org_type)?;
@@ -177,6 +188,7 @@ pub(super) fn read(
     norms.establishments = establishments(files, &people.assets, &norms.equipment)?;
     let recruits = recruits(&entry.recruits, &people.assets, &norms.establishments)?;
     let rules = rules(entry.state, &entry.ability, recruits, &classes)?;
+    let command = entry.command.map(command).transpose()?;
 
     let mut reader = Reader {
         types,
@@ -195,7 +207,7 @@ pub(super) fn read(
     reader.links(files, &formations)?;
     reader.reserves(files, &formations, &classes, &machines)?;
     reader.stocks();
-    Ok(ForcesSetup {
+    let forces = ForcesSetup {
         activity: activity(files, &formations)?,
         types: reader.types,
         norms: reader.norms,
@@ -203,7 +215,19 @@ pub(super) fn read(
         armies: reader.armies,
         organization: reader.organization,
         opening: reader.opening,
-    })
+    };
+    Ok((forces, command))
+}
+
+fn command(entry: CommandEntry) -> Result<CommandSetup, TableError> {
+    let rules = CommandRules {
+        error: entry.error,
+        alarm: entry.alarm,
+    };
+    rules
+        .validate()
+        .map_err(|message| fail(format!("[forces.command] {message}")))?;
+    Ok(CommandSetup { rules })
 }
 
 fn fail(message: impl Into<String>) -> TableError {
@@ -254,7 +278,7 @@ fn types(entries: Vec<OrgTypeEntry>) -> Result<Table<OrgTypeId, OrgType>, TableE
     }
     let read = |entry: OrgTypeEntry| {
         let headquarters = match (entry.capacity, entry.delay_days, entry.may) {
-            (Some(capacity), Some(delay_days), Some(may)) if capacity > 0 => Some(Headquarters {
+            (Some(capacity @ 1..), Some(delay_days @ 1..), Some(may)) => Some(Headquarters {
                 capacity,
                 delay_days,
                 may,
@@ -262,7 +286,7 @@ fn types(entries: Vec<OrgTypeEntry>) -> Result<Table<OrgTypeId, OrgType>, TableE
             (None, None, None) => None,
             _ => {
                 return Err(fail(format!(
-                    "вид организации «{}»: для штаба нужны capacity больше нуля, delay_days и may",
+                    "вид организации «{}»: для штаба нужны capacity и delay_days не меньше 1 и may",
                     entry.key
                 )));
             }

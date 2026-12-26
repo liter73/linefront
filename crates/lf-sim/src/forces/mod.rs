@@ -3,19 +3,21 @@
 //! Нормы и формулы описаны в `lf-military`, здесь они соединяются с книгами и днём. Людей, технику
 //! и запасы хранят только книги.
 
+mod command;
 mod supply;
 
-use crate::scenario::{Activity, Army, ForcesSetup};
+use crate::scenario::{Activity, Army, CommandSetup, ForcesSetup};
 use crate::system::System;
+use command::Command;
 use lf_core::book::{Asset, Book, BookError, PostCtx, Posting, PostingKind};
 use lf_core::condition::{Factor, Focus, Term};
 use lf_core::date::SimDate;
 use lf_core::history::{Metric, SeriesKey};
-use lf_core::id::{FormationId, GoodId, Id, PersonClassId, Rows, StockAccountId, Table};
+use lf_core::id::{FormationId, GoodId, Id, OrgTypeId, PersonClassId, Rows, StockAccountId, Table};
 use lf_core::journal::{CauseLink, CauseRef, CauseRole, EventKind, HoldingRef, Journal, Subject};
 use lf_core::num::{Amount, Carry, NumError, Qty, Share};
 use lf_core::phase::{Module, Phase};
-use lf_military::org::{Formation, Organization, Structure};
+use lf_military::org::{Formation, OrgType, Organization, Structure};
 use lf_military::state::{Ability, Arrival, Change, Day, FormationState, StateRules};
 use lf_military::supply::{Norms, Strength, Target};
 use serde::{Deserialize, Serialize};
@@ -97,11 +99,14 @@ struct State {
 }
 
 pub struct Forces {
+    types: Table<OrgTypeId, OrgType>,
     norms: Norms,
     rules: StateRules,
     armies: Vec<Army>,
     activity: Vec<Vec<Activity>>,
     state: State,
+    /// Нет, если сценарий не описывает командование.
+    command: Option<Command>,
     /// Ниже то, что следует из книг, структуры и состояния на конец дня.
     structure: Structure,
     strengths: Vec<Strength>,
@@ -152,6 +157,7 @@ fn number<A: Asset>(formation: &Formation) -> impl Fn(NumError) -> BookError {
 impl Forces {
     pub(crate) fn new(
         setup: &ForcesSetup,
+        command: Option<&CommandSetup>,
         date: SimDate,
         goods: &Book<GoodId>,
         people: &Book<PersonClassId>,
@@ -161,11 +167,14 @@ impl Forces {
             units: ids.map(|id| Unit::new(setup, id)).collect(),
             organization: setup.organization.clone(),
         };
-        Self::assemble(setup, state, date, goods, people)
+        let command = command.map(|setup| Command::new(&setup.rules, state.units.len()));
+        Self::assemble(setup, state, command, date, goods, people)
     }
 
+    /// `command` — правила командования и раздел штабов, если они в мире есть.
     pub(crate) fn restore(
         setup: &ForcesSetup,
+        command: Option<(&CommandSetup, &[u8])>,
         bytes: &[u8],
         date: SimDate,
         goods: &Book<GoodId>,
@@ -178,12 +187,20 @@ impl Forces {
         if !fits {
             return Err("состояние подразделений не совпадает со сценарием".to_owned());
         }
-        Ok(Self::assemble(setup, state, date, goods, people))
+        let shape = [
+            state.units.len(),
+            setup.rules.recruits.len(),
+            setup.norms.equipment.len(),
+        ];
+        let command = command.map(|(setup, bytes)| Command::restore(&setup.rules, bytes, shape));
+        let command = command.transpose()?;
+        Ok(Self::assemble(setup, state, command, date, goods, people))
     }
 
     fn assemble(
         setup: &ForcesSetup,
         state: State,
+        command: Option<Command>,
         date: SimDate,
         goods: &Book<GoodId>,
         people: &Book<PersonClassId>,
@@ -194,12 +211,14 @@ impl Forces {
             activity[patch.formation.index()].push(*patch);
         }
         let mut forces = Self {
+            types: setup.types.clone(),
             norms: setup.norms.clone(),
             rules: setup.rules.clone(),
             armies: setup.armies.clone(),
             activity,
             structure: state.organization.structure(date),
             state,
+            command,
             strengths: Vec::new(),
             targets: Rows::default(),
             abilities: Vec::new(),
@@ -335,6 +354,11 @@ impl Forces {
                 .ability(&self.norms, staff, strength, self.state(id))
         };
         self.ids().map(ability).collect()
+    }
+
+    /// Начало дня: кто кому подчинён сегодня.
+    pub(crate) fn open_day(&mut self, date: SimDate) {
+        self.structure = self.state.organization.structure(date);
     }
 
     /// P15: у части людей закончилась служба.

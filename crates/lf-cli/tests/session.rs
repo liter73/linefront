@@ -445,3 +445,22 @@ fn a_stage_2_file_opens_and_goes_on() {
     let report = session.replay().unwrap();
     assert_eq!((report.days, report.mismatch), (50, None));
 }
+
+/// Файл создан программой, в которой войска уже были, а штабов ещё не было: `new --seed 7` и
+/// `run --days 20` на карте «Два берега». Без штабов он и считается дальше.
+#[test]
+fn a_file_without_command_opens_and_goes_on() {
+    let (_folder, path) = temp();
+    let old = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/stage-3-forces.linefront");
+    std::fs::copy(old, &path).unwrap();
+    let mut session = Session::open(&path).unwrap();
+    let start = session.file.start().unwrap();
+    assert_eq!(session.sim.date(), start.add_days(20));
+    assert!(session.sim.forces().is_some());
+    assert!(session.scenario.command.is_none());
+    session.advance(30).unwrap();
+    let session = Session::open(&path).unwrap();
+    session.check().unwrap();
+    let report = session.replay().unwrap();
+    assert_eq!((report.days, report.mismatch), (50, None));
+}

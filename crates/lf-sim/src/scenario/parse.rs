@@ -239,19 +239,17 @@ impl Scenario {
                 return Err(file_error(MAIN, message).into());
             }
         };
-        let forces = main
-            .forces
-            .map(|entry| {
-                parse_forces::read(
-                    entry,
-                    world.as_ref(),
-                    start,
-                    &mut goods,
-                    &mut people,
-                    &mut loader,
-                )
-            })
-            .transpose()?;
+        let forces = main.forces.map(|entry| {
+            parse_forces::read(
+                entry,
+                world.as_ref(),
+                start,
+                &mut goods,
+                &mut people,
+                &mut loader,
+            )
+        });
+        let (forces, command) = forces.transpose()?.unzip();
         // Потоки читаются последними: они могут вести на счета войск.
         let mut books = Books(&mut loader);
         let crowds = keys(&people.accounts, |a| &a.key);
@@ -268,6 +266,7 @@ impl Scenario {
             people,
             world,
             forces,
+            command: command.flatten(),
         };
         scenario.validate()?;
         Ok(scenario)
