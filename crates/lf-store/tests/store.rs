@@ -167,8 +167,9 @@ fn series_survive_reopening_inside_a_block() {
     for date in [start().add_days(-1), end.next()] {
         assert_eq!(file.picture(date).unwrap(), None);
     }
-    // Контрольные состояния: начальное и пять записей.
-    assert_eq!(file.check().unwrap(), 6);
+    // Контрольные состояния: начальное и последнее. Четыре записи между ними пришлись на середину
+    // блоков истории и больше не нужны.
+    assert_eq!(file.check().unwrap(), 2);
 }
 
 #[test]

@@ -473,6 +473,8 @@ dependencies = [
  "lf-sim",
  "lf-spatial",
  "lf-store",
+ "lf-world",
+ "serde",
  "thiserror",
 ]
 
@@ -483,6 +485,7 @@ dependencies = [
  "clap",
  "lf-analytics",
  "lf-core",
+ "lf-session",
  "lf-sim",
  "lf-spatial",
  "lf-store",
@@ -501,6 +504,17 @@ dependencies = [
  "proptest",
  "rand_chacha",
  "serde",
+ "thiserror",
+]
+
+[[package]]
+name = "lf-session"
+version = "0.1.0"
+dependencies = [
+ "lf-core",
+ "lf-sim",
+ "lf-store",
+ "tempfile",
  "thiserror",
 ]
 

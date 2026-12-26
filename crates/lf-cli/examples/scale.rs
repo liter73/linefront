@@ -7,11 +7,11 @@
     reason = "замер времени идёт вне симуляции"
 )]
 
-use lf_cli::session::Session;
 use lf_core::book::{Account, AccountKind, PostingKind};
 use lf_core::date::SimDate;
 use lf_core::id::{GoodId, StockAccountId};
 use lf_core::num::{Amount, Qty};
+use lf_session::Session;
 use lf_sim::flow::{FlowDef, Per};
 use lf_sim::scenario::{AssetInfo, BookSetup, Scenario};
 use std::time::Instant;
@@ -99,7 +99,7 @@ fn main() {
     );
 
     let clock = Instant::now();
-    session.advance(days, |_| {}).unwrap();
+    session.advance(days).unwrap();
     let spent = clock.elapsed();
     println!(
         "{days} дней за {spent:.1?}, {:.1} мс на день",
