@@ -1,0 +1,33 @@
+[package]
+name = "linefront-app"
+description = "Окно Linefront: карта мира и линия фронта по дням"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+default-run = "linefront-app"
+
+[lib]
+name = "linefront_app"
+
+[dependencies]
+lf-analytics.workspace = true
+lf-core.workspace = true
+lf-session.workspace = true
+lf-sim.workspace = true
+lf-store.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tauri.workspace = true
+tauri-plugin-dialog.workspace = true
+thiserror.workspace = true
+toml.workspace = true
+
+[build-dependencies]
+tauri-build.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

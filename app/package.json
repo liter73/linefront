@@ -1,0 +1,38 @@
+{
+  "name": "linefront-app",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build && node --no-warnings tools/licenses.ts",
+    "check": "svelte-check --tsconfig ./tsconfig.json --fail-on-warnings",
+    "test": "vitest run",
+    "test:window": "playwright test --trace off --project window",
+    "test:program": "playwright test --trace off --project program",
+    "pictures": "node --no-warnings tools/pictures.ts",
+    "tauri": "tauri"
+  },
+  "dependencies": {
+    "@fontsource/fira-sans": "6.0.0",
+    "@fontsource/fira-sans-condensed": "6.0.0",
+    "@tauri-apps/api": "2.13.0",
+    "@tauri-apps/plugin-dialog": "2.9.0",
+    "earcut": "3.3.0",
+    "maplibre-gl": "6.23.1",
+    "polylabel": "2.1.0"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.63.0",
+    "@sveltejs/ts-content-mapper": "0.2.2",
+    "@sveltejs/vite-plugin-svelte": "7.4.0",
+    "@tauri-apps/cli": "2.13.1",
+    "@types/geojson": "7946.0.16",
+    "@types/node": "24.19.5",
+    "svelte": "5.63.0",
+    "svelte-check": "4.8.2",
+    "typescript": "7.1.2",
+    "vite": "8.4.6",
+    "vitest": "5.1.2"
+  }
+}

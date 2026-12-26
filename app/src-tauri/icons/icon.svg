@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <!-- Лист карты: два берега и двухцветная линия фронта между ними. -->
+  <clipPath id="sheet"><rect x="5" y="5" width="54" height="54" /></clipPath>
+  <rect x="1" y="1" width="62" height="62" rx="5" fill="#1d2b33" />
+  <g clip-path="url(#sheet)">
+    <rect width="64" height="64" fill="#7da5d6" />
+    <path d="M42 0C28 14 46 26 34 36S26 50 24 64H64V0Z" fill="#d58a76" />
+    <g fill="none">
+      <path d="M42 0C28 14 46 26 34 36S26 50 24 64" stroke="#fff" stroke-width="12" />
+      <path d="M39.600 0C25.600 14 43.600 26 31.600 36S23.600 50 21.600 64" stroke="#2a5c9c" stroke-width="4.200" />
+      <path d="M44.400 0C30.400 14 48.400 26 36.400 36S28.400 50 26.400 64" stroke="#a43c2b" stroke-width="4.200" />
+    </g>
+  </g>
+</svg>

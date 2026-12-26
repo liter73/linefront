@@ -1,7 +1,6 @@
-//! Мир, который живёт в файле: создание, продолжение, повтор.
+//! Мир, который живёт в файле: создание, продолжение, повтор. Крейт связывает симуляцию и файл,
+//! им пользуются и командная строка, и окно.
 
-use lf_analytics::ExplainError;
-use lf_analytics::front::FrontError;
 use lf_core::date::SimDate;
 use lf_core::id::InputId;
 use lf_sim::scenario::{Files, Scenario, ScenarioError};
@@ -20,22 +19,11 @@ pub enum SessionError {
     Sim(#[from] SimError),
     #[error("{0}")]
     Store(#[from] StoreError),
-    #[error("{0}")]
-    Explain(#[from] ExplainError),
-    #[error("{0}")]
-    Front(#[from] FrontError),
     #[error("не удалось прочитать «{path}»: {source}")]
     Read {
         path: String,
         source: std::io::Error,
     },
-    #[error("не удалось записать «{path}»: {source}")]
-    Write {
-        path: String,
-        source: std::io::Error,
-    },
-    #[error("{0}")]
-    Usage(String),
 }
 
 pub struct Session {
@@ -132,19 +120,28 @@ impl Session {
         })
     }
 
-    /// Считает дни вперёд. После каждого записанного контрольного состояния вызывает `saved`.
-    pub fn advance(
+    /// Считает дни вперёд.
+    pub fn advance(&mut self, days: u32) -> Result<(), SessionError> {
+        self.advance_while(days, |_| true)
+    }
+
+    /// Считает дни вперёд, пока `go_on` после очередного дня отвечает `true`. Остановка записывает
+    /// все посчитанные дни.
+    pub fn advance_while(
         &mut self,
         days: u32,
-        mut saved: impl FnMut(SimDate),
+        mut go_on: impl FnMut(SimDate) -> bool,
     ) -> Result<(), SessionError> {
         for left in (0..days).rev() {
             let record = self.sim.step()?;
             self.file.push_day(&record)?;
             let block_ends = (record.date.days() + 1).rem_euclid(CHECKPOINT_DAYS) == 0;
-            if block_ends || left == 0 {
+            let last = !go_on(record.date) || left == 0;
+            if block_ends || last {
                 self.save()?;
-                saved(record.date);
+            }
+            if last {
+                break;
             }
         }
         Ok(())

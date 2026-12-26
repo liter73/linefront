@@ -1,6 +1,8 @@
 [workspace]
 resolver = "3"
-members = ["crates/*"]
+members = ["crates/*", "app/src-tauri"]
+# Окну нужны системные библиотеки браузера, поэтому обычные команды его не собирают.
+default-members = ["crates/*"]
 
 [workspace.package]
 version = "0.1.0"
@@ -11,6 +13,7 @@ publish = false
 [workspace.dependencies]
 lf-analytics = { path = "crates/lf-analytics" }
 lf-core = { path = "crates/lf-core" }
+lf-session = { path = "crates/lf-session" }
 lf-sim = { path = "crates/lf-sim" }
 lf-spatial = { path = "crates/lf-spatial" }
 lf-store = { path = "crates/lf-store" }
@@ -31,6 +34,9 @@ serde = { version = "1.0.230", features = ["derive"] }
 thiserror = "2"
 toml = "1"
 zstd = { version = "0.14.6", default-features = false }
+tauri = { version = "2.13.1", features = [] }
+tauri-build = "2.8.1"
+tauri-plugin-dialog = "2.9.0"
 tempfile = "3"
 
 [workspace.lints.clippy]

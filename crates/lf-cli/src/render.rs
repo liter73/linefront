@@ -1,6 +1,6 @@
 //! Текст для человека.
 
-use lf_analytics::front::{FrontChange, FrontView, Holding};
+use lf_analytics::front::{self, FrontChange, FrontView, Holding};
 use lf_analytics::{CauseNode, Explanation, Node};
 use lf_core::book::{Asset, BookKind};
 use lf_core::geo::Side;
@@ -242,7 +242,7 @@ fn speed_text(scenario: &Scenario, id: SpeedId) -> String {
 }
 
 /// Линия фронта на дату и, если спросили, что изменилось за период.
-pub fn front(scenario: &Scenario, view: &FrontView, change: Option<&FrontChange>) -> String {
+pub fn front_text(scenario: &Scenario, view: &FrontView, change: Option<&FrontChange>) -> String {
     let Some(world) = &scenario.world else {
         return String::new();
     };
@@ -254,7 +254,7 @@ pub fn front(scenario: &Scenario, view: &FrontView, change: Option<&FrontChange>
         whole(view.length_km()),
         whole(view.contested)
     );
-    if let Some(text) = stillness_text(world) {
+    if let Some(text) = front::stillness(world) {
         let _ = writeln!(out, "{text}");
     }
 
@@ -374,13 +374,6 @@ pub fn front_geojson(scenario: &Scenario, view: &FrontView) -> String {
     format!(
         "{{\"type\":\"FeatureCollection\",\"features\":[\n{}\n]}}\n",
         features.join(",\n")
-    )
-}
-
-/// Почему линия не движется, если двигать её нечему.
-pub fn stillness_text(world: &World) -> Option<&'static str> {
-    world.speeds.is_empty().then_some(
-        "Войск на карте пока нет, поэтому линия стоит на месте. Они появятся на следующих этапах",
     )
 }
 

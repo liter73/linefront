@@ -13,6 +13,7 @@ path = "src/main.rs"
 clap.workspace = true
 lf-analytics.workspace = true
 lf-core.workspace = true
+lf-session.workspace = true
 lf-sim.workspace = true
 lf-spatial.workspace = true
 lf-store.workspace = true

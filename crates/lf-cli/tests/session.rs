@@ -1,10 +1,10 @@
 use lf_analytics::{CauseNode, Node, explain, front};
-use lf_cli::session::{Session, read_scenario_folder};
 use lf_core::book::BookKind;
 use lf_core::date::SimDate;
 use lf_core::history::SeriesKey;
 use lf_core::id::Id;
 use lf_core::journal::{EventKind, HoldingRef};
+use lf_session::{Session, read_scenario_folder};
 use lf_sim::scenario::Files;
 use lf_sim::{InputAction, Simulation};
 use lf_spatial::{Line, contour};
@@ -81,12 +81,12 @@ fn hundred_days_equal_two_halves_with_reopening() {
     let (_a, whole_path) = temp();
     let (_b, split_path) = temp();
     let mut whole = Session::create(&whole_path, &sample(), 7, false).unwrap();
-    whole.advance(100, |_| {}).unwrap();
+    whole.advance(100).unwrap();
     let mut split = Session::create(&split_path, &sample(), 7, false).unwrap();
-    split.advance(50, |_| {}).unwrap();
+    split.advance(50).unwrap();
     drop(split);
     let mut split = Session::open(&split_path).unwrap();
-    split.advance(50, |_| {}).unwrap();
+    split.advance(50).unwrap();
 
     assert_eq!(whole.sim.hashes(), split.sim.hashes());
     assert_eq!(whole.sim.row(), split.sim.row());
@@ -111,12 +111,12 @@ fn hundred_days_equal_two_halves_with_reopening() {
 fn replay_repeats_player_input_and_reports_the_day_of_difference() {
     let (_folder, path) = temp();
     let mut session = Session::create(&path, &sample(), 7, false).unwrap();
-    session.advance(20, |_| {}).unwrap();
+    session.advance(20).unwrap();
     session.queue(stop_import("2000-02-01")).unwrap();
     drop(session);
     let mut session = Session::open(&path).unwrap();
     assert_eq!(session.sim.inputs().len(), 1);
-    session.advance(40, |_| {}).unwrap();
+    session.advance(40).unwrap();
     session.file.check().unwrap();
     let report = session.replay().unwrap();
     assert_eq!((report.days, report.mismatch), (60, None));
@@ -180,7 +180,7 @@ const CHAIN: &str = "import,Ввоз,world,a,x,5,day,,,2000-01-10,,\n\
 fn deficit_is_explained_down_to_stopped_import() {
     let (_folder, path) = temp();
     let mut session = Session::create(&path, &small(CHAIN), 1, false).unwrap();
-    session.advance(30, |_| {}).unwrap();
+    session.advance(30).unwrap();
     let found = explained(&session, 2, "2000-01-05", "2000-01-20");
     let expected = [
         "дефицит",
@@ -200,7 +200,7 @@ fn deficit_without_events_is_called_an_imbalance() {
     let (_folder, path) = temp();
     let flows = "import,Ввоз,world,a,x,5,day,,,,,\neat,Расход,a,,x,8,day,,,,,\n";
     let mut session = Session::create(&path, &small(flows), 1, false).unwrap();
-    session.advance(20, |_| {}).unwrap();
+    session.advance(20).unwrap();
     let found = explained(&session, 1, "2000-01-01", "2000-01-20");
     let text = lf_cli::render::explanation(&session.scenario, &[], &found);
     assert!(text.contains("расход больше поступления"), "{text}");
@@ -212,9 +212,9 @@ fn deficit_after_player_decision_names_the_player() {
     let (_folder, path) = temp();
     let flows = CHAIN.replace("2000-01-10", "");
     let mut session = Session::create(&path, &small(&flows), 1, false).unwrap();
-    session.advance(2, |_| {}).unwrap();
+    session.advance(2).unwrap();
     session.queue(stop_import("2000-01-10")).unwrap();
-    session.advance(20, |_| {}).unwrap();
+    session.advance(20).unwrap();
     let found = explained(&session, 1, "2000-01-01", "2000-01-20");
     assert_eq!(
         first_branch(&found.causes),
@@ -228,7 +228,7 @@ fn earlier_stop_explains_later_period() {
     let (_folder, path) = temp();
     let flows = "import,Ввоз,world,a,x,5,day,,,2000-01-03,,\n";
     let mut session = Session::create(&path, &small(flows), 1, false).unwrap();
-    session.advance(60, |_| {}).unwrap();
+    session.advance(60).unwrap();
     let found = explained(&session, 1, "2000-02-01", "2000-02-10");
     assert_eq!(found.opening, found.closing);
     assert!(found.parts.is_empty());
@@ -242,7 +242,7 @@ fn circular_flows_have_finite_explanation() {
                  ba,Обратно,b,a,x,8,day,,,,,\n\
                  leak,Утечка,a,,x,3,day,,,,,\n";
     let mut session = Session::create(&path, &small(flows), 1, false).unwrap();
-    session.advance(40, |_| {}).unwrap();
+    session.advance(40).unwrap();
     let found = explained(&session, 1, "2000-01-01", "2000-02-10");
     let text = lf_cli::render::explanation(&session.scenario, &[], &found);
     assert!(text.lines().count() < 30, "{text}");
@@ -253,7 +253,7 @@ fn circular_flows_have_finite_explanation() {
 fn quiet_period_and_missing_period_are_told_apart() {
     let (_folder, path) = temp();
     let mut session = Session::create(&path, &small(""), 1, false).unwrap();
-    session.advance(5, |_| {}).unwrap();
+    session.advance(5).unwrap();
     let to = day("2000-01-06");
     // Счёт без единого потока: ряд есть, потому что задан начальный остаток.
     let found = explain(
@@ -289,11 +289,11 @@ fn world_without_series_still_runs() {
     );
     Session::create(&path, &files, 1, false)
         .unwrap()
-        .advance(40, |_| {})
+        .advance(40)
         .unwrap();
     let mut session = Session::open(&path).unwrap();
-    session.advance(0, |_| {}).unwrap();
-    session.advance(1, |_| {}).unwrap();
+    session.advance(0).unwrap();
+    session.advance(1).unwrap();
     assert_eq!(session.replay().unwrap().mismatch, None);
 }
 
@@ -307,7 +307,7 @@ fn any_day_can_be_seen() {
     for days in [20, 17, 38] {
         let mut session = Session::open(&path).unwrap();
         for _ in 0..days {
-            session.advance(1, |_| {}).unwrap();
+            session.advance(1).unwrap();
             expected.push(session.sim.space().unwrap().picture().clone());
         }
     }
@@ -346,7 +346,7 @@ fn the_front_in_the_file_is_the_front_of_the_world() {
     let mut session = Session::create(&path, &scenario("two-banks"), 1, false).unwrap();
     let mut plus = Vec::new();
     for days in [0, 40, 60] {
-        session.advance(days, |_| {}).unwrap();
+        session.advance(days).unwrap();
         let space = session.sim.space().unwrap();
         let view = front::look(&session.file, &session.scenario, session.file.date()).unwrap();
         for (state, area) in &view.areas {
@@ -413,12 +413,13 @@ fn a_stage_1_file_opens_and_goes_on() {
     let mut session = Session::open(&path).unwrap();
     assert_eq!(session.sim.date(), day("2000-04-10"));
     assert!(session.scenario.world.is_none());
-    session.advance(30, |_| {}).unwrap();
-    // Пять снимков было, добавились конец блока истории и последний день.
-    assert_eq!(session.file.check().unwrap(), 7);
+    session.advance(30).unwrap();
+    // Начало мира, концы четырёх блоков истории и последний день. Состояние за 10 апреля, на
+    // котором файл остановился раньше, больше не нужно.
+    assert_eq!(session.file.check().unwrap(), 6);
 
     let (_other, fresh_path) = temp();
     let mut fresh = Session::create(&fresh_path, &sample(), 7, false).unwrap();
-    fresh.advance(130, |_| {}).unwrap();
+    fresh.advance(130).unwrap();
     assert_eq!(session.sim.hashes(), fresh.sim.hashes());
 }

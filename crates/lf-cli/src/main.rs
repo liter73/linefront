@@ -1,19 +1,37 @@
 use clap::error::{ContextKind, ErrorKind};
 use clap::{ArgAction, Parser, Subcommand};
-use lf_analytics::front;
+use lf_analytics::front::FrontError;
+use lf_analytics::{ExplainError, front};
 use lf_cli::render::{self, LIST};
-use lf_cli::session::{Session, SessionError, read_scenario_folder};
 use lf_core::book::{AccountKind, Asset, BookKind};
 use lf_core::date::SimDate;
 use lf_core::history::{Hash, combined_hash};
 use lf_core::id::Id;
 use lf_core::journal::{EpisodeKind, FlowRef, HoldingRef};
 use lf_core::num::{Amount, Money, People, Qty, format_scaled};
+use lf_session::{Session, SessionError, read_scenario_folder};
 use lf_sim::scenario::{BookSetup, Confidence, Scenario, closest};
 use lf_sim::{InputAction, Space};
 use std::io::IsTerminal;
 use std::path::PathBuf;
 use std::process::ExitCode;
+
+#[derive(Debug, thiserror::Error)]
+enum CliError {
+    #[error("{0}")]
+    Session(#[from] SessionError),
+    #[error("{0}")]
+    Explain(#[from] ExplainError),
+    #[error("{0}")]
+    Front(#[from] FrontError),
+    #[error("не удалось записать «{path}»: {source}")]
+    Write {
+        path: String,
+        source: std::io::Error,
+    },
+    #[error("{0}")]
+    Usage(String),
+}
 
 const TEMPLATE: &str = "{about}\n\nИспользование: {usage}\n\n{all-args}";
 
@@ -183,7 +201,7 @@ fn argument_error(error: &clap::Error) -> String {
     format!("Ошибка: {text}\nСправка: linefront --help")
 }
 
-fn execute(command: Command) -> Result<(), SessionError> {
+fn execute(command: Command) -> Result<(), CliError> {
     match command {
         Command::New {
             scenario,
@@ -204,7 +222,7 @@ fn execute(command: Command) -> Result<(), SessionError> {
                 println!("{text}");
             }
             let world = session.scenario.world.as_ref();
-            if let Some(text) = world.and_then(render::stillness_text) {
+            if let Some(text) = world.and_then(front::stillness) {
                 println!("{text}");
             }
         }
@@ -212,10 +230,11 @@ fn execute(command: Command) -> Result<(), SessionError> {
             let mut session = Session::open(&file)?;
             let from = session.sim.date();
             let watched = std::io::stderr().is_terminal();
-            session.advance(days, |date| {
+            session.advance_while(days, |date| {
                 if watched {
                     eprint!("\rПосчитано по {date} ");
                 }
+                true
             })?;
             if watched {
                 eprintln!();
@@ -258,11 +277,11 @@ fn execute(command: Command) -> Result<(), SessionError> {
             let change = since.map(|since| front::change(file, scenario, since, date));
             print!(
                 "{}",
-                render::front(scenario, &view, change.transpose()?.as_ref())
+                render::front_text(scenario, &view, change.transpose()?.as_ref())
             );
             if let Some(path) = geojson {
                 let text = render::front_geojson(scenario, &view);
-                std::fs::write(&path, text).map_err(|source| SessionError::Write {
+                std::fs::write(&path, text).map_err(|source| CliError::Write {
                     path: path.display().to_string(),
                     source,
                 })?;
@@ -294,7 +313,7 @@ fn execute(command: Command) -> Result<(), SessionError> {
             if replay {
                 let report = session.replay()?;
                 if let Some((date, sections)) = report.mismatch {
-                    return Err(SessionError::Usage(format!(
+                    return Err(CliError::Usage(format!(
                         "повтор разошёлся с файлом {date}, разделы: {}",
                         sections.join(", ")
                     )));
@@ -309,11 +328,11 @@ fn execute(command: Command) -> Result<(), SessionError> {
     Ok(())
 }
 
-fn usage<T>(text: String) -> Result<T, SessionError> {
-    Err(SessionError::Usage(text))
+fn usage<T>(text: String) -> Result<T, CliError> {
+    Err(CliError::Usage(text))
 }
 
-fn split_book(text: &str) -> Result<(BookKind, &str), SessionError> {
+fn split_book(text: &str) -> Result<(BookKind, &str), CliError> {
     let (book, rest) = text.split_once(':').unwrap_or(("", text));
     let book = match book {
         "goods" => BookKind::Goods,
@@ -333,7 +352,7 @@ fn find<'a>(
     what: &str,
     key: &str,
     keys: impl Iterator<Item = &'a String>,
-) -> Result<usize, SessionError> {
+) -> Result<usize, CliError> {
     let keys: Vec<&str> = keys.map(String::as_str).collect();
     if let Some(index) = keys.iter().position(|known| *known == key) {
         return Ok(index);
@@ -348,8 +367,8 @@ fn find<'a>(
     usage(format!("неизвестный {what} «{key}», {hint}"))
 }
 
-fn parse_holding(scenario: &Scenario, text: &str) -> Result<HoldingRef, SessionError> {
-    fn read<A: Asset>(setup: &BookSetup<A>, text: &str) -> Result<HoldingRef, SessionError> {
+fn parse_holding(scenario: &Scenario, text: &str) -> Result<HoldingRef, CliError> {
+    fn read<A: Asset>(setup: &BookSetup<A>, text: &str) -> Result<HoldingRef, CliError> {
         let Some((account, asset)) = text.rsplit_once('/') else {
             return usage(format!("в «{text}» нет актива, нужно счёт/актив"));
         };
@@ -369,8 +388,8 @@ fn parse_holding(scenario: &Scenario, text: &str) -> Result<HoldingRef, SessionE
     }
 }
 
-fn parse_flow(scenario: &Scenario, text: &str) -> Result<FlowRef, SessionError> {
-    fn read<A: Asset>(setup: &BookSetup<A>, key: &str) -> Result<FlowRef, SessionError> {
+fn parse_flow(scenario: &Scenario, text: &str) -> Result<FlowRef, CliError> {
+    fn read<A: Asset>(setup: &BookSetup<A>, key: &str) -> Result<FlowRef, CliError> {
         let index = find("поток", key, setup.flows.iter().map(|(_, f)| &f.key))?;
         Ok(FlowRef {
             book: A::BOOK,
@@ -385,7 +404,7 @@ fn parse_flow(scenario: &Scenario, text: &str) -> Result<FlowRef, SessionError> 
     }
 }
 
-fn parse_amount(book: BookKind, text: &str) -> Result<i64, SessionError> {
+fn parse_amount(book: BookKind, text: &str) -> Result<i64, CliError> {
     // Программа печатает дробь через запятую, поэтому такую запись надо и принимать.
     let text = &text.replace(',', ".");
     let raw = match book {
@@ -393,7 +412,7 @@ fn parse_amount(book: BookKind, text: &str) -> Result<i64, SessionError> {
         BookKind::Money => Money::parse(text).map(Amount::raw),
         BookKind::People => People::parse(text).map(Amount::raw),
     };
-    raw.map_err(|error| SessionError::Usage(format!("норма: {error}")))
+    raw.map_err(|error| CliError::Usage(format!("норма: {error}")))
 }
 
 fn hex(hash: &Hash) -> String {

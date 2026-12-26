@@ -319,6 +319,13 @@ impl SaveFile {
         for frame in &self.pending.frames {
             frame.write(&tx)?;
         }
+        // Состояние посреди блока истории нужно, только пока оно последнее. Иначе размер файла
+        // зависел бы от того, по сколько дней его считали.
+        let previous = self.date.days();
+        let ends_block = block_start(previous + 1) > previous;
+        if !ends_block && previous != meta::<i32>(&tx, "start")? {
+            tx.execute("DELETE FROM snapshot WHERE day = ?1", [previous])?;
+        }
         write_snapshot(&tx, snapshot)?;
         tx.execute(
             "UPDATE meta SET value = ?1 WHERE key = 'date'",

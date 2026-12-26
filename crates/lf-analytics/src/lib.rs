@@ -3,5 +3,6 @@
 
 mod explain;
 pub mod front;
+pub mod view;
 
 pub use explain::{CauseNode, ExplainError, Explanation, Node, Part, explain};

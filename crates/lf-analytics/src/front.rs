@@ -9,6 +9,7 @@ use lf_core::picture::Picture;
 use lf_sim::scenario::Scenario;
 use lf_spatial::{Grid, Line, StateArea, contour};
 use lf_store::{SaveFile, StoreError};
+use lf_world::World;
 
 /// Края спорной зоны: здесь у одной стороны три четверти контроля, у другой четверть.
 const EDGE: f64 = 0.5;
@@ -49,6 +50,7 @@ pub struct FrontView {
     /// Спорная зона, км².
     pub contested: f64,
     pub sites: Vec<(SiteId, Holding)>,
+    pub picture: Picture,
 }
 
 impl FrontView {
@@ -68,11 +70,24 @@ pub struct FrontChange {
     pub events: Vec<Event>,
 }
 
+/// Почему линия не движется, если двигать её нечему.
+pub fn stillness(world: &World) -> Option<&'static str> {
+    world.speeds.is_empty().then_some(
+        "Войск на карте пока нет, поэтому линия стоит на месте. Они появятся на следующих этапах",
+    )
+}
+
 pub fn look(file: &SaveFile, scenario: &Scenario, date: SimDate) -> Result<FrontView, FrontError> {
     let world = scenario.world.as_ref().ok_or(FrontError::NoMap)?;
     let picture = picture(file, date)?;
     let grid = Grid::new(picture.theatre());
-    let line = |level: f64| contour(&grid, |cell| picture.at(cell), level);
+    // Каждая линия требует обойти всю карту, поэтому их строят одновременно.
+    let [line, plus_edge, minus_edge] = std::thread::scope(|scope| {
+        let (grid, picture) = (&grid, &picture);
+        [0.0, EDGE, -EDGE]
+            .map(|level| scope.spawn(move || contour(grid, |cell| picture.at(cell), level)))
+            .map(|job| job.join().expect("построение линии завершилось с ошибкой"))
+    });
 
     let key = |subject: Subject, metric: Metric| SeriesKey { subject, metric };
     let area = |metric: Metric| {
@@ -92,13 +107,14 @@ pub fn look(file: &SaveFile, scenario: &Scenario, date: SimDate) -> Result<Front
     let sites = world.sites.iter().zip(control);
     Ok(FrontView {
         date,
-        line: line(0.0),
-        edges: [line(EDGE), line(-EDGE)],
+        line,
+        edges: [plus_edge, minus_edge],
         areas: areas.collect(),
         contested: km2(contested[0].unwrap_or(0)),
         sites: sites
             .filter_map(|((id, _), control)| Some((id, holding(control?))))
             .collect(),
+        picture,
     })
 }
 
@@ -127,23 +143,39 @@ pub fn change(
         }
     }
     gains.sort_by(|a, b| b.1.abs().total_cmp(&a.1.abs()));
-
-    let sites = world.sites.iter().map(|(id, _)| Subject::Site(id));
-    let mut events = Vec::new();
-    for subject in sites.chain([Subject::World]) {
-        events.extend(file.events_of(subject, from.next(), to)?);
-    }
-    events.sort_by_key(|event| event.id);
     Ok(FrontChange {
         from,
         to,
         gains,
-        events,
+        events: events(file, world, from.next(), to)?,
     })
 }
 
+/// События карты с дня `from` по день `to` в том порядке, в котором они произошли.
+pub(crate) fn events(
+    file: &SaveFile,
+    world: &World,
+    from: SimDate,
+    to: SimDate,
+) -> Result<Vec<Event>, FrontError> {
+    let sites = world.sites.iter().map(|(id, _)| Subject::Site(id));
+    let mut events = Vec::new();
+    for subject in sites.chain([Subject::World]) {
+        events.extend(file.events_of(subject, from, to)?);
+    }
+    events.sort_by_key(|event| event.id);
+    Ok(events)
+}
+
+/// Число дней с `from` по `to`. Ошибка, если каких-то из них в файле нет.
+pub(crate) fn days(file: &SaveFile, from: SimDate, to: SimDate) -> Result<usize, FrontError> {
+    known(file, from)?;
+    known(file, to)?;
+    usize::try_from(to.days() - from.days() + 1).map_err(|_| FrontError::Backwards { from, to })
+}
+
 /// Ряды площадей хранят тысячные км².
-fn km2(thousandths: i64) -> f64 {
+pub(crate) fn km2(thousandths: i64) -> f64 {
     thousandths as f64 / 1000.0
 }
 
