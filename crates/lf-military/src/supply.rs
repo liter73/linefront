@@ -1,6 +1,6 @@
 //! Потребности войск: сколько тратят люди и техника за день и сколько запаса держать.
 
-use crate::org::{Establishment, Structure};
+use crate::org::{Establishment, Status, Structure};
 use lf_core::id::{
     EquipmentId, EstablishmentId, FormationId, GoodId, Id, PersonClassId, Rows, Table,
 };
@@ -111,7 +111,22 @@ fn whole(scaled: i128) -> i64 {
     i64::try_from(whole).unwrap_or(i64::MAX)
 }
 
+static NOTHING: Establishment = Establishment {
+    key: String::new(),
+    name: String::new(),
+    people: Vec::new(),
+    equipment: Vec::new(),
+};
+
 impl Norms {
+    /// Что положено подразделению. Тому, кого расформировывают, уже ничего.
+    pub fn staff(&self, establishment: EstablishmentId, status: Status) -> &Establishment {
+        match status {
+            Status::Disbanding => &NOTHING,
+            _ => &self.establishments[establishment],
+        }
+    }
+
     /// Во сколько раз числа `Demand` больше наименьшей доли товара: дробь нельзя потерять.
     pub const SCALE: i64 = 1_000_000_000;
 

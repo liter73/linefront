@@ -1,12 +1,13 @@
 //! Снабжение войск: заявки, выдача со складов, расход и причины нехватки.
 
+use super::command::Command;
 use super::{Forces, context, holding, number};
 use crate::system::System;
 use lf_core::book::{Book, BookError, Posting, PostingKind};
 use lf_core::date::SimDate;
 use lf_core::id::{EpisodeId, FormationId, GoodId, PersonClassId, Rows, StockAccountId};
 use lf_core::journal::{CauseLink, CauseRef, CauseRole, EpisodeKind, Journal, Subject};
-use lf_core::num::{Amount, allocate};
+use lf_core::num::{Amount, NumError, allocate};
 use lf_core::phase::Phase;
 use lf_military::supply::{Demand, Norms};
 use serde::{Deserialize, Serialize};
@@ -55,6 +56,21 @@ impl Supply {
         let need = self.demand.total(id, index);
         (left > 0).then(|| left.min(need - granted).max(0))
     }
+}
+
+/// Делит то, чего не хватает на всех: сначала между первыми, потом между остальными.
+fn ration(free: i64, wanted: &[i64], first: &[bool]) -> Result<Vec<i64>, NumError> {
+    let part = |urgent: bool| -> Vec<i64> {
+        let pairs = wanted.iter().zip(first);
+        let amounts = pairs.map(|(amount, first)| if *first == urgent { *amount } else { 0 });
+        amounts.collect()
+    };
+    let urgent = part(true);
+    let total: i128 = urgent.iter().copied().map(i128::from).sum();
+    let given = i64::try_from(total.min(i128::from(free))).expect("не больше остатка на складе");
+    let shares = allocate(given, &urgent)?;
+    let others = allocate(free - given, &part(false))?;
+    Ok(shares.iter().zip(others).map(|(a, b)| a + b).collect())
 }
 
 impl Forces {
@@ -106,8 +122,11 @@ impl Forces {
     }
 
     /// P30: каждый склад выдаёт по заявкам то, что лежало на нём утром, кроме собственного запаса.
-    /// Полученное сегодня он раздаст завтра.
+    /// Полученное сегодня он раздаст завтра. Если на всех не хватает, первыми получают те, кого
+    /// приказано снабжать раньше остальных.
     pub(crate) fn hand_out(&mut self, goods: &mut Book<GoodId>) -> Result<(), BookError> {
+        let urgent = self.command.as_ref().map(Command::urgent);
+        let urgent = urgent.unwrap_or_default();
         for supplier in self.ids() {
             let juniors = self.structure.supplied(supplier);
             if juniors.is_empty() {
@@ -123,7 +142,9 @@ impl Forces {
                 let shares = if total <= i128::from(free) {
                     wanted
                 } else {
-                    allocate(free, &wanted).map_err(number::<GoodId>(holder))?
+                    let first = juniors.iter().map(|id| urgent.contains(id));
+                    let first: Vec<bool> = first.collect();
+                    ration(free, &wanted, &first).map_err(number::<GoodId>(holder))?
                 };
                 for (id, share) in juniors.iter().zip(shares) {
                     self.supply.granted[*id][index] = share;
@@ -229,5 +250,21 @@ impl Forces {
             goods.post(context(Phase::Consumption), &posting)?;
         }
         Ok((used, need))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_first_are_served_in_full() {
+        let wanted = [80, 60, 40];
+        let share = |free, first: [bool; 3]| ration(free, &wanted, &first).unwrap();
+        assert_eq!(share(100, [false, true, false]), [27, 60, 13]);
+        assert_eq!(share(50, [false, true, false]), [0, 50, 0]);
+        assert_eq!(share(70, [true, true, false]), [40, 30, 0]);
+        // Без очереди нехватку делят поровну, как и раньше.
+        assert_eq!(share(90, [false; 3]), allocate(90, &wanted).unwrap());
     }
 }

@@ -26,7 +26,7 @@ pub struct CommandRules {
     pub error: f64,
     /// Насколько хуже должно стать подчинённому, чтобы его сводку прочли вне очереди.
     pub alarm: f64,
-    /// Какую нехватку, в долях штата, штаб ещё терпит. Меньшую часть нужного он и не отправляет.
+    /// Какую нехватку, в долях штата, штаб ещё терпит. Меньше этого он никому и не отправляет.
     pub gap: f64,
     /// Доля штата, с которой подразделение боеспособно: ниже неё оно своих не отдаёт и с отдыха не
     /// возвращается.
@@ -206,9 +206,40 @@ impl Report {
         ]
     }
 
+    /// Одно из условий готовности. О подготовке и организованности сводка молчит.
+    pub fn value(&self, factor: Factor) -> f64 {
+        let mut condition = self.condition().into_iter();
+        let found = condition.find(|(other, _)| *other == factor);
+        found.map_or(0.0, |(_, value)| value)
+    }
+
     /// Доля занятых мест.
     pub fn manning(&self) -> f64 {
         share(&self.people)
+    }
+
+    /// Общая сводка о себе и о `others`. Обеспеченность и нагрузка средние, вес каждого равен числу
+    /// его мест, дата самая старая.
+    pub fn with<'a>(mut self, others: impl IntoIterator<Item = &'a Self>) -> Self {
+        let mut weight = places(&self.people) as f64;
+        let (mut supply, mut load) = (self.supply * weight, self.load * weight);
+        for report in others {
+            self.day = self.day.min(report.day);
+            let counts = self.people.iter_mut().zip(&report.people);
+            for (sum, count) in counts.chain(self.machines.iter_mut().zip(&report.machines)) {
+                sum.have += count.have;
+                sum.norm += count.norm;
+            }
+            let places = places(&report.people) as f64;
+            supply += report.supply * places;
+            load += report.load * places;
+            weight += places;
+        }
+        if weight > 0.0 {
+            self.supply = supply / weight;
+            self.load = load / weight;
+        }
+        self
     }
 
     /// Прибавляет то, что подразделение уже отправило подчинённым, но в их сводках ещё не видно.
@@ -254,13 +285,6 @@ impl Known {
     /// Средняя ошибка этого знания на день `date`, в долях значения. С возрастом она растёт.
     pub fn error(&self, rules: &CommandRules, date: SimDate) -> f64 {
         rules.error(self.overload, date.days() - self.report.day.days())
-    }
-
-    /// Каким штаб видел это условие.
-    pub fn value(&self, factor: Factor) -> f64 {
-        let mut condition = self.report.condition().into_iter();
-        let found = condition.find(|(other, _)| *other == factor);
-        found.map_or(0.0, |(_, value)| value)
     }
 }
 
@@ -388,27 +412,7 @@ impl Desk {
     }
 
     /// Сводка штаба для вышестоящего: `own` о нём самом и всё, что он знает о подчинённых.
-    /// Обеспеченность и нагрузка средние, вес каждого равен числу его мест.
     pub fn summary(&self, own: Report) -> Report {
-        let mut total = own;
-        let mut weight = places(&total.people) as f64;
-        let (mut supply, mut load) = (total.supply * weight, total.load * weight);
-        for Known { report, .. } in self.picture.values() {
-            total.day = total.day.min(report.day);
-            let counts = total.people.iter_mut().zip(&report.people);
-            for (sum, count) in counts.chain(total.machines.iter_mut().zip(&report.machines)) {
-                sum.have += count.have;
-                sum.norm += count.norm;
-            }
-            let places = places(&report.people) as f64;
-            supply += report.supply * places;
-            load += report.load * places;
-            weight += places;
-        }
-        if weight > 0.0 {
-            total.supply = supply / weight;
-            total.load = load / weight;
-        }
-        total
+        own.with(self.picture.values().map(|known| &known.report))
     }
 }

@@ -42,6 +42,8 @@ struct Case {
     seen: Vec<Seen>,
     reserve: BTreeMap<Item, i64>,
     orders: Vec<Directive>,
+    /// У кого из подчинённых есть свой штаб.
+    offices: Vec<FormationId>,
 }
 
 impl Case {
@@ -52,6 +54,7 @@ impl Case {
             seen: seen.to_vec(),
             reserve: BTreeMap::new(),
             orders: Vec::new(),
+            offices: Vec::new(),
         }
     }
 
@@ -65,6 +68,7 @@ impl Case {
             id: DirectiveId(self.orders.len() as u32),
             issuer: HQ,
             recipient: FormationId(recipient),
+            moves: order.items().to_vec(),
             order,
             stage,
             event: EventId(0),
@@ -99,6 +103,7 @@ impl Case {
             reserve: self.reserve.clone(),
             orders: self.orders.iter().collect(),
             supplied: &ids[..ids.len().min(3)],
+            offices: &self.offices,
             date: day(100),
         };
         office.review()
@@ -130,11 +135,16 @@ fn staffed(people: i64) -> Seen {
     Seen(people, PLACES, 1.0, 0.0)
 }
 
-fn over(day_number: i32, refused: bool) -> Stage {
+/// Распоряжение, которое исполняли пять дней.
+fn over(until: i32) -> Stage {
     Stage::Over {
-        day: day(day_number),
-        refused,
+        from: day(until - 5),
+        until: day(until),
     }
+}
+
+fn refused(on: i32) -> Stage {
+    Stage::Refused(day(on))
 }
 
 /// Резерв идёт самому слабому, пока его нехватка не закрыта, потом следующему.
@@ -183,12 +193,12 @@ fn small_and_doubtful_gaps_wait() {
     assert!(case.review().is_empty(), "не хватает 10 %");
 }
 
-/// Ради горстки людей распоряжение не пишут: резерв копится.
+/// Ради горстки людей распоряжение не пишут: резерв копится до 5 % штата.
 #[test]
 fn a_handful_is_not_sent() {
     let case = |reserve| Case::new(&[staffed(600), FULL]).reserve(SOLDIERS, reserve);
-    assert!(case(19).of(OrderKind::Replenish).is_empty());
-    assert_eq!(case(20).of(OrderKind::Replenish), [(1, soldiers(20))]);
+    assert!(case(49).of(OrderKind::Replenish).is_empty());
+    assert_eq!(case(50).of(OrderKind::Replenish), [(1, soldiers(50))]);
 }
 
 /// Отправленное уже считается, поэтому второй раз то же самое не заказывают.
@@ -203,9 +213,27 @@ fn what_is_on_the_way_counts() {
     assert_eq!(sent(Stage::Road(day(101))), rest);
     assert_eq!(sent(Stage::Running(day(98))), rest);
     // Закончено сегодня, а сводка описывает вчерашний вечер: пополнения в ней ещё нет.
-    assert_eq!(sent(over(100, false)), rest);
+    assert_eq!(sent(over(100)), rest);
     // Сводка моложе исполнения: в ней всё, что пришло.
-    assert_eq!(sent(over(99, false)), [(1, soldiers(400))]);
+    assert_eq!(sent(over(99)), [(1, soldiers(400))]);
+}
+
+/// Отдавший виден сразу, получивший только через дорогу. Ушедшее не вычитают дважды.
+#[test]
+fn both_ends_of_a_transfer_are_seen_apart() {
+    let sent = |stage| {
+        let case = Case::new(&[staffed(700), staffed(900)]).reserve(SOLDIERS, 1000);
+        case.order(2, hand_over(1, 100), stage)
+            .of(OrderKind::Replenish)
+    };
+    // Ещё не дошло: сосед отдаст сто человек, и его тоже придётся пополнить.
+    let later = [(1, soldiers(200)), (2, soldiers(200))];
+    assert_eq!(sent(Stage::Road(day(101))), later);
+    // Уехали вчера: в сводке соседа их уже нет.
+    let now = [(1, soldiers(200)), (2, soldiers(100))];
+    assert_eq!(sent(Stage::Running(day(99))), now);
+    let seen = [(1, soldiers(300)), (2, soldiers(100))];
+    assert_eq!(sent(over(99)), seen);
 }
 
 /// Резерва нет, поэтому штаб просит сильного соседа поднять слабого до порога, но не ниже порога
@@ -231,6 +259,32 @@ fn a_strong_neighbour_is_asked() {
     assert!(case.of(OrderKind::HandOver).is_empty());
 }
 
+/// Возле порога людей не гоняют туда и обратно: и нехватка, и излишек должны быть больше того, что
+/// могла дать неточная сводка. Здесь две её средние ошибки меньше 5 %, поэтому порог — 5 %.
+#[test]
+fn neighbours_do_not_trade_trifles() {
+    let asked = |weak, strong| {
+        let case = Case::new(&[staffed(weak), staffed(strong)]);
+        case.of(OrderKind::HandOver)
+    };
+    assert!(asked(755, 1000).is_empty(), "до порога 4,5 %");
+    assert!(asked(600, 845).is_empty(), "лишних 4,5 %");
+    assert_eq!(asked(740, 860), [(2, hand_over(1, 60))]);
+}
+
+/// Штаб раздаёт своё подчинённым сам, поэтому просят у него только то, что сверх их общего штата.
+#[test]
+fn an_office_gives_only_what_nobody_needs() {
+    let asked = |office| {
+        let mut case = Case::new(&[staffed(600), staffed(office)]);
+        case.offices = vec![FormationId(2)];
+        case.of(OrderKind::HandOver)
+    };
+    assert!(asked(1000).is_empty());
+    assert!(asked(1050).is_empty(), "столько могла дать ошибка сводки");
+    assert_eq!(asked(1150), [(2, hand_over(1, 150))]);
+}
+
 /// Пока есть резерв, соседей не трогают.
 #[test]
 fn the_reserve_goes_before_neighbours() {
@@ -247,8 +301,8 @@ fn a_refusal_is_remembered_for_a_month() {
         case.order(3, hand_over(1, 100), stage)
             .of(OrderKind::HandOver)
     };
-    assert_eq!(asked(over(90, true)), [(2, hand_over(1, 70))]);
-    assert_eq!(asked(over(72, true)), [(3, hand_over(1, 100))]);
+    assert_eq!(asked(refused(90)), [(2, hand_over(1, 70))]);
+    assert_eq!(asked(refused(72)), [(3, hand_over(1, 100))]);
     // Просьба ещё в силе: вторая не нужна.
     assert!(asked(Stage::Running(day(95))).is_empty());
 }
@@ -308,37 +362,64 @@ fn a_leaving_formation_is_left_alone() {
     assert!(case.review().is_empty());
 }
 
-/// Чего штаб ждёт и о чём ещё помнит.
-#[test]
-fn an_order_is_forgotten_when_the_report_shows_its_end() {
+/// Стол, на котором о каждом подчинённом лежит сводка своего дня.
+fn desk(days: &[i32]) -> Desk {
     let mut desk = Desk::default();
-    let mut read = |about: u32, on: i32| {
+    let ids: Vec<FormationId> = (1..=days.len() as u32).map(FormationId).collect();
+    for (id, on) in ids.iter().zip(days) {
         let report = Report {
-            about: FormationId(about),
-            day: day(on),
+            about: *id,
+            day: day(*on),
             people: Vec::new(),
             machines: Vec::new(),
             supply: 1.0,
             load: 0.0,
         };
-        desk.send(report, day(on + 1));
-        let juniors = [FormationId(1), FormationId(2)];
-        let noise = |_| RngRoot::new(1).family("a", day(1), "b").stream(1);
-        desk.read(day(on + 1), 9, &juniors, &rules(), noise);
-        desk.clone()
+        desk.send(report, day(*on));
+    }
+    let noise = |_| RngRoot::new(1).family("a", day(1), "b").stream(1);
+    desk.read(day(1000), 100, &ids, &rules(), noise);
+    desk
+}
+
+/// Штаб докладывает наверх и о том, что ещё едет: иначе вышестоящий прислал бы это второй раз.
+#[test]
+fn a_headquarters_counts_what_is_under_way() {
+    let count = |recipient: u32, order: Order, stage, days: &[i32]| {
+        let case = Case::new(&[]).order(recipient, order, stage);
+        let moves: Vec<(Item, i64)> = case.orders[0].in_transit(&desk(days)).collect();
+        moves.iter().map(|(_, amount)| amount).sum::<i64>()
     };
-    let case = Case::new(&[]).order(1, hand_over(2, 10), over(50, false));
+    let sent = |stage, seen| count(1, soldiers(300), stage, &[seen]);
+    assert_eq!(sent(Stage::Road(day(50)), 48), 0, "резерв ещё у штаба");
+    assert_eq!(sent(Stage::Running(day(50)), 48), 300);
+    assert_eq!(sent(over(55), 54), 300, "пришло, но сводки об этом нет");
+    assert_eq!(sent(over(55), 55), 0);
+    assert_eq!(sent(refused(50), 48), 0);
+
+    // Второй отдаёт первому. Пока сводки обоих старые, люди числятся у второго.
+    let lent = |stage, days: [i32; 2]| count(2, hand_over(1, 100), stage, &days);
+    assert_eq!(lent(Stage::Running(day(50)), [49, 49]), 0);
+    assert_eq!(lent(Stage::Running(day(50)), [49, 50]), 100);
+    assert_eq!(lent(over(55), [54, 55]), 100);
+    assert_eq!(lent(over(55), [55, 49]), -100, "видны у обоих");
+    assert_eq!(lent(over(55), [55, 55]), 0);
+}
+
+/// Чего штаб ждёт и о чём ещё помнит.
+#[test]
+fn an_order_is_forgotten_when_the_report_shows_its_end() {
+    let case = Case::new(&[]).order(1, hand_over(2, 10), over(50));
     let order = &case.orders[0];
-    read(1, 50);
-    let one = read(2, 49);
+    let one = desk(&[50, 49]);
     assert!(
         order.is_remembered(&one, day(60)),
         "о получателе ещё не читали"
     );
-    let both = read(2, 50);
+    let both = desk(&[50, 50]);
     assert!(!order.is_remembered(&both, day(60)));
     // Отказ помнят месяц, даже если сводка уже пришла.
-    let case = Case::new(&[]).order(1, hand_over(2, 10), over(50, true));
+    let case = Case::new(&[]).order(1, hand_over(2, 10), refused(50));
     assert!(case.orders[0].is_remembered(&both, day(77)));
     assert!(!case.orders[0].is_remembered(&both, day(78)));
 }

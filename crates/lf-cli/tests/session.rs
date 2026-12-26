@@ -164,6 +164,7 @@ fn first_branch(mut causes: &[CauseNode]) -> Vec<&'static str> {
             },
             Node::Speed(_) => "давление",
             Node::Factor(_) => "условие",
+            Node::Known { .. } => "сводка",
             Node::Input(_) => "игрок",
             Node::Initial => "сценарий",
             Node::Repeated => "повтор",
@@ -192,7 +193,7 @@ fn deficit_is_explained_down_to_stopped_import() {
         "сценарий",
     ];
     assert_eq!(first_branch(&found.causes), expected);
-    let text = lf_cli::render::explanation(&session.scenario, &[], &found);
+    let text = lf_cli::render::explanation(&session, &found);
     assert!(text.contains("└ так задано сценарием"), "{text}");
 }
 
@@ -204,7 +205,7 @@ fn deficit_without_events_is_called_an_imbalance() {
     let mut session = Session::create(&path, &small(flows), 1, false).unwrap();
     session.advance(20).unwrap();
     let found = explained(&session, 1, "2000-01-01", "2000-01-20");
-    let text = lf_cli::render::explanation(&session.scenario, &[], &found);
+    let text = lf_cli::render::explanation(&session, &found);
     assert!(text.contains("расход больше поступления"), "{text}");
     assert!(!text.contains("так задано сценарием"), "{text}");
 }
@@ -246,7 +247,7 @@ fn circular_flows_have_finite_explanation() {
     let mut session = Session::create(&path, &small(flows), 1, false).unwrap();
     session.advance(40).unwrap();
     let found = explained(&session, 1, "2000-01-01", "2000-02-10");
-    let text = lf_cli::render::explanation(&session.scenario, &[], &found);
+    let text = lf_cli::render::explanation(&session, &found);
     assert!(text.lines().count() < 30, "{text}");
     assert!(text.contains("уже показана выше"), "{text}");
 }
@@ -266,7 +267,7 @@ fn quiet_period_and_missing_period_are_told_apart() {
         session.scenario.start,
         to,
     );
-    let text = lf_cli::render::explanation(&session.scenario, &[], &found.unwrap());
+    let text = lf_cli::render::explanation(&session, &found.unwrap());
     assert!(text.contains("без изменений"), "{text}");
     let later = explain(
         &session.file,

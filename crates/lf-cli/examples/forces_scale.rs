@@ -1,13 +1,14 @@
 //! Замер масштаба войск: сколько стоят день, файл и ответы на вопросы в большой армии.
 //!
-//! cargo run --release -p lf-cli --example forces_scale -- <копий> <дней> [файл]
+//! cargo run --release -p lf-cli --example forces_scale -- <копий> <дней> [файл] [без-штабов]
 //! Мир — «Два берега», в котором обе армии повторены столько раз, сколько указано. В одной копии
-//! 26 подразделений.
+//! 26 подразделений. Со словом «без-штабов» сводок и распоряжений в мире нет.
 #![allow(
     clippy::disallowed_methods,
     reason = "замер времени идёт вне симуляции"
 )]
 
+use lf_analytics::orders::{basis, orders};
 use lf_analytics::{explain_unit, forces};
 use lf_core::id::{FormationId, Id};
 use lf_session::{Session, read_scenario_folder};
@@ -35,11 +36,21 @@ fn repeat(files: &mut Files, table: &str, copies: usize, keys: &[usize]) {
     }
 }
 
+/// Убирает из сценария раздел о штабах.
+fn silence(files: &mut Files) {
+    let bytes = files.get_mut("scenario.toml").unwrap();
+    let text = String::from_utf8(bytes.clone()).unwrap();
+    let from = text.find("[forces.command]").unwrap();
+    let until = from + text[from..].find("[[").unwrap();
+    bytes.drain(from..until);
+}
+
 fn main() {
     let mut args = std::env::args().skip(1);
     let mut number = |default: usize| args.next().map_or(default, |text| text.parse().unwrap());
     let (copies, days) = (number(231), number(90) as u32);
     let path = PathBuf::from(args.next().unwrap_or("forces.linefront".to_owned()));
+    let silent = args.next().is_some_and(|word| word == "без-штабов");
 
     let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/scenarios/two-banks");
     let mut files = read_scenario_folder(&folder).unwrap();
@@ -52,6 +63,9 @@ fn main() {
         ("people_flows.csv", &[0, 3]),
     ] {
         repeat(&mut files, table, copies, keys);
+    }
+    if silent {
+        silence(&mut files);
     }
 
     let clock = Instant::now();
@@ -92,4 +106,12 @@ fn main() {
     let clock = Instant::now();
     explain_unit(&session.file, army, unit, from, to).unwrap();
     println!("почему изменилась готовность {:.1?}", clock.elapsed());
+    let clock = Instant::now();
+    let stories = orders(&session.file).unwrap();
+    println!("распоряжений {}: {:.1?}", stories.len(), clock.elapsed());
+    if let Some(story) = stories.last() {
+        let clock = Instant::now();
+        basis(&session.file, army, story).unwrap();
+        println!("что штаб знал и как было {:.1?}", clock.elapsed());
+    }
 }

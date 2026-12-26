@@ -3,7 +3,8 @@
 use crate::flow::{FlowDef, phase_of};
 use crate::scenario::BookSetup;
 use lf_core::book::{
-    AccountKind, Asset, Book, BookError, BookKind, BookState, PostCtx, Posting, PostingKind,
+    Account, AccountKind, Asset, Book, BookError, BookKind, BookState, PostCtx, Posting,
+    PostingKind,
 };
 use lf_core::date::SimDate;
 use lf_core::history::{Metric, SeriesKey};
@@ -124,12 +125,17 @@ impl<A: Asset> System<A> {
         Ok(Self::assemble(setup, setup.open_book()?, flows))
     }
 
-    pub fn restore(setup: &BookSetup<A>, bytes: &[u8]) -> Result<Self, String> {
+    /// `new` — счета, которых в сценарии нет: их открыли, когда мир уже жил.
+    pub fn restore(setup: &BookSetup<A>, new: &[Account], bytes: &[u8]) -> Result<Self, String> {
         let state: State<A> = postcard::from_bytes(bytes).map_err(|e| e.to_string())?;
         if state.flows.len() != setup.flows.len() {
             return Err("число потоков не совпадает со сценарием".to_owned());
         }
-        let book = Book::restore(setup.accounts.clone(), state.book).map_err(|e| e.to_string())?;
+        let mut accounts = setup.accounts.clone();
+        for account in new {
+            accounts.push(account.clone());
+        }
+        let book = Book::restore(accounts, state.book).map_err(|e| e.to_string())?;
         Ok(Self::assemble(setup, book, state.flows))
     }
 

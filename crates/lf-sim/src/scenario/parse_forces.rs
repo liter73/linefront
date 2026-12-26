@@ -215,11 +215,14 @@ pub(super) fn read(
     reader.reserves(files, &formations, &classes, &machines)?;
     reader.stocks();
     let command = match command {
-        Some(rules) => Some(CommandSetup {
-            rules,
-            orders: reader.orders(files, formations.clone(), &classes, &machines)?,
-            transit: reader.transit()?,
-        }),
+        Some(rules) => {
+            let (orders, future) = reader.orders(files, formations.clone(), &classes, &machines)?;
+            Some(CommandSetup {
+                rules,
+                transit: reader.transit(&future)?,
+                orders,
+            })
+        }
         None => None,
     };
     let forces = ForcesSetup {
@@ -811,8 +814,9 @@ impl Reader<'_> {
     }
 
     /// Счета людей и техники в дороге. Дорога и штабы могут держать всё, что есть в штатах их
-    /// страны: штаб собирает резерв и для подчинённых.
-    fn transit(&mut self) -> Result<Vec<Transit>, TableError> {
+    /// страны: штаб собирает резерв и для подчинённых. `future` — структура после всех распоряжений
+    /// сценария.
+    fn transit(&mut self, future: &Organization) -> Result<Vec<Transit>, TableError> {
         let mut roads = Vec::new();
         for army in self.armies.clone() {
             let state = &self.world.states[army.state];
@@ -825,19 +829,15 @@ impl Reader<'_> {
                 people: self.people.accounts.push(account.clone()),
                 goods: self.goods.accounts.push(account),
             };
-            let formations = || {
-                let all = self.organization.formations().iter();
-                all.map(|(_, formation)| formation)
-                    .filter(|formation| formation.state == army.state)
-            };
-            let staff = formations().map(|row| &self.norms.establishments[row.establishment]);
+            let staff = of_state(future, army.state);
+            let staff = staff.map(|row| &self.norms.establishments[row.establishment]);
             let staff: Vec<&Establishment> = staff.collect();
             let classes = staff.iter().flat_map(|staff| &staff.people);
             let classes: BTreeSet<PersonClassId> = classes.map(|(class, _)| *class).collect();
             let machines = staff.iter().flat_map(|staff| &staff.equipment);
             let machines: BTreeSet<EquipmentId> = machines.map(|(class, _)| *class).collect();
             let headquarters = |row: &&Formation| self.types[row.kind].headquarters.is_some();
-            let holders = formations().filter(headquarters);
+            let holders = of_state(&self.organization, army.state).filter(headquarters);
             let mut holders: Vec<_> = holders.map(|row| (row.people, row.goods)).collect();
             holders.push((road.people, road.goods));
             let machines = machines.iter().map(|class| &self.norms.equipment[*class]);
@@ -858,15 +858,15 @@ impl Reader<'_> {
         Ok(roads)
     }
 
-    /// Распоряжения сценария. Чтобы ошибка в структуре нашлась сразу, а не через полгода счёта, они
-    /// выполняются на копии структуры.
+    /// Распоряжения сценария и структура, которая из них получится. Чтобы ошибка в структуре
+    /// нашлась сразу, а не через полгода счёта, они выполняются на её копии.
     fn orders(
         &self,
         files: &mut Loader<'_>,
         mut formations: BTreeMap<String, FormationId>,
         classes: &BTreeMap<String, PersonClassId>,
         machines: &BTreeMap<String, EquipmentId>,
-    ) -> Result<Vec<PlannedOrder>, TableError> {
+    ) -> Result<(Vec<PlannedOrder>, Organization), TableError> {
         let columns = [
             "date",
             "issuer",
@@ -880,15 +880,15 @@ impl Reader<'_> {
             "establishment",
             "origin",
         ];
+        let mut organization = self.organization.clone();
         let Some(sheet) = files.sheet(ORDERS, &columns)? else {
-            return Ok(Vec::new());
+            return Ok((Vec::new(), organization));
         };
         let words = OrderWords {
             types: keys(&self.types, |kind| &kind.key),
             establishments: keys(&self.norms.establishments, |staff| &staff.key),
             items: items(classes, machines),
         };
-        let mut organization = self.organization.clone();
         let mut orders: Vec<PlannedOrder> = Vec::new();
         for row in sheet.rows() {
             let order = words.read(&row, &mut formations)?;
@@ -903,7 +903,7 @@ impl Reader<'_> {
                 .map_err(|message| row.error(message))?;
             orders.push(order);
         }
-        Ok(orders)
+        Ok((orders, organization))
     }
 
     /// Выполняет распоряжение на копии структуры в день, когда оно дойдёт.
@@ -929,6 +929,21 @@ impl Reader<'_> {
             return Err(format!(
                 "«{key}» на {date} не существует или расформировывается"
             ));
+        }
+        let itself = matches!(plan.order, Order::Form { .. } | Order::Group { .. });
+        if recipient == plan.issuer && !itself {
+            let key = key(organization, recipient);
+            return Err(format!("«{key}» не может приказать это самому себе"));
+        }
+        if let Order::HandOver { to, .. } | Order::Disband { into: to } = plan.order {
+            let state = |id: FormationId| organization.formations()[id].state;
+            let key = key(organization, to);
+            if to == recipient {
+                return Err(format!("«{key}» не может передать что-то самому себе"));
+            }
+            if state(to) != state(recipient) {
+                return Err(format!("«{key}» принадлежит другой стране"));
+            }
         }
         let structure = organization.structure(date);
         if recipient != plan.issuer && !structure.chiefs(recipient).any(|id| id == plan.issuer) {
@@ -957,10 +972,7 @@ impl Reader<'_> {
             Order::Group { members, until } => organization
                 .group(types, recipient, members, date, *until)
                 .map_err(text)?,
-            Order::Disband { into } => {
-                if *into == recipient {
-                    return Err("подразделение нельзя влить в него самого".to_owned());
-                }
+            Order::Disband { .. } => {
                 organization.begin_disband(recipient, date).map_err(text)?;
                 organization.finish_disband(recipient, date).map_err(text)?;
             }
@@ -1131,6 +1143,12 @@ fn items(
     let equipment = machines.iter().map(|(key, id)| (key, Item::Equipment(*id)));
     let all = people.chain(equipment);
     all.map(|(key, item)| (key.clone(), item)).collect()
+}
+
+fn of_state(organization: &Organization, state: StateId) -> impl Iterator<Item = &Formation> {
+    let all = organization.formations().iter();
+    all.map(|(_, formation)| formation)
+        .filter(move |formation| formation.state == state)
 }
 
 /// Прибавляет к начальному остатку, если он уже есть.

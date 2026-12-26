@@ -4,23 +4,26 @@
 //! и запасы хранят только книги.
 
 mod command;
+mod orders;
 mod supply;
 
-use crate::scenario::{Activity, Army, CommandSetup, ForcesSetup};
+use crate::scenario::{Activity, Army, CommandSetup, ForcesSetup, Opening};
 use crate::system::System;
-use command::Command;
-use lf_core::book::{Asset, Book, BookError, PostCtx, Posting, PostingKind};
+use command::{Command, Shape};
+use lf_core::book::{Account, AccountKind, Asset, Book, BookError, PostCtx, Posting, PostingKind};
 use lf_core::condition::{Factor, Focus, Term};
 use lf_core::date::SimDate;
 use lf_core::history::{Metric, SeriesKey};
-use lf_core::id::{FormationId, GoodId, Id, OrgTypeId, PersonClassId, Rows, StockAccountId, Table};
+use lf_core::id::{FormationId, GoodId, Id, OrgTypeId, PersonClassId, Rows, Table};
 use lf_core::journal::{CauseLink, CauseRef, CauseRole, EventKind, HoldingRef, Journal, Subject};
 use lf_core::num::{Amount, Carry, NumError, Qty, Share};
 use lf_core::phase::{Module, Phase};
-use lf_military::org::{Formation, OrgType, Organization, Structure};
+use lf_military::org::{Formation, OrgType, Organization, Status, Structure};
 use lf_military::state::{Ability, Arrival, Change, Day, FormationState, StateRules};
 use lf_military::supply::{Norms, Strength, Target};
+pub(crate) use orders::Today;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use supply::{Debt, Supply};
 
 /// Знаменатель дневной доли увольнения.
@@ -30,13 +33,19 @@ const WEAR: i64 = Share::SCALE * Share::SCALE;
 /// Допустимое расхождение величины и суммы её слагаемых за день.
 const TERM_ERROR: f64 = 1e-9;
 
-/// Величина изменилась не на сумму своих слагаемых.
+/// Ошибка расчёта, которую войска нашли у себя в конце дня.
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
-#[error("«{formation}»: {factor:?} расходится с суммой слагаемых на {gap}")]
-pub struct ForcesError {
-    formation: String,
-    factor: Factor,
-    gap: f64,
+pub enum ForcesError {
+    /// Величина изменилась не на сумму своих слагаемых.
+    #[error("«{formation}»: {factor:?} расходится с суммой слагаемых на {gap}")]
+    Terms {
+        formation: String,
+        factor: Factor,
+        gap: f64,
+    },
+    /// На счёте дороги не то, что записано в грузах.
+    #[error("счёт «{account}» расходится с грузами в дороге")]
+    Road { account: String },
 }
 
 /// Что подразделение помнит между днями.
@@ -55,13 +64,11 @@ struct Unit {
 }
 
 impl Unit {
-    fn new(setup: &ForcesSetup, id: FormationId) -> Self {
-        let norms = &setup.norms;
+    fn new(norms: &Norms, classes: usize, opening: &Opening) -> Self {
         let carries = |count: usize| vec![Carry::default(); count];
-        let opening = setup.opening[id];
         Self {
             state: FormationState::new(
-                setup.rules.recruits.len(),
+                classes,
                 norms.stocks.len(),
                 fraction(opening.training),
                 fraction(opening.cohesion),
@@ -107,6 +114,8 @@ pub struct Forces {
     state: State,
     /// Нет, если сценарий не описывает командование.
     command: Option<Command>,
+    /// Сколько подразделений описал сценарий. Остальных создали распоряжения.
+    founded: usize,
     /// Ниже то, что следует из книг, структуры и состояния на конец дня.
     structure: Structure,
     strengths: Vec<Strength>,
@@ -117,6 +126,8 @@ pub struct Forces {
     changes: Vec<Change>,
     /// Сколько людей пришло за последний день.
     arrived: Vec<i64>,
+    /// Кого сегодня привезли по распоряжениям, по видам людей.
+    joined: BTreeMap<FormationId, Vec<Arrival>>,
     supply: Supply,
 }
 
@@ -129,11 +140,29 @@ fn millionths(value: f64) -> i64 {
     (value * Share::SCALE as f64).round() as i64
 }
 
-fn holding(account: StockAccountId, good: GoodId) -> HoldingRef {
+fn holding<A: Asset>(account: A::Account, asset: A) -> HoldingRef {
     HoldingRef {
-        book: GoodId::BOOK,
-        account: account.0,
-        asset: good.0,
+        book: A::BOOK,
+        account: account.index() as u32,
+        asset: asset.index() as u32,
+    }
+}
+
+/// Единственная причина записи.
+fn trigger(source: CauseRef) -> CauseLink {
+    CauseLink {
+        source,
+        role: CauseRole::Trigger,
+        weight: 1,
+    }
+}
+
+/// Счёт подразделения. В книге товаров и в книге людей он описан одинаково.
+fn account_of(formation: &Formation) -> Account {
+    Account {
+        key: formation.key.clone(),
+        name: formation.name.clone(),
+        kind: AccountKind::Internal,
     }
 }
 
@@ -162,13 +191,24 @@ impl Forces {
         goods: &Book<GoodId>,
         people: &Book<PersonClassId>,
     ) -> Self {
-        let ids = setup.organization.formations().iter().map(|(id, _)| id);
+        let (norms, classes) = (&setup.norms, setup.rules.recruits.len());
+        let units = setup.opening.rows().iter();
         let state = State {
-            units: ids.map(|id| Unit::new(setup, id)).collect(),
+            units: units.map(|row| Unit::new(norms, classes, row)).collect(),
             organization: setup.organization.clone(),
         };
-        let command = command.map(|setup| Command::new(&setup.rules, state.units.len()));
+        let command = command.map(|setup| Command::new(setup, state.units.len()));
         Self::assemble(setup, state, command, date, goods, people)
+    }
+
+    /// Счета подразделений, которые появились уже после начала мира. Книги открывают раньше войск,
+    /// поэтому эти счета нужны отдельно.
+    pub(crate) fn new_accounts(setup: &ForcesSetup, bytes: &[u8]) -> Result<Vec<Account>, String> {
+        let state: State = postcard::from_bytes(bytes).map_err(|e| e.to_string())?;
+        let known = setup.organization.formations().len();
+        let new = state.organization.formations().rows().get(known..);
+        let new = new.ok_or("подразделений меньше, чем в сценарии")?;
+        Ok(new.iter().map(account_of).collect())
     }
 
     /// `command` — правила командования и раздел штабов, если они в мире есть.
@@ -179,6 +219,7 @@ impl Forces {
         date: SimDate,
         goods: &Book<GoodId>,
         people: &Book<PersonClassId>,
+        kinds: usize,
     ) -> Result<Self, String> {
         let state: State = postcard::from_bytes(bytes).map_err(|e| e.to_string())?;
         setup.check(&state.organization, goods.accounts(), people.accounts())?;
@@ -187,12 +228,13 @@ impl Forces {
         if !fits {
             return Err("состояние подразделений не совпадает со сценарием".to_owned());
         }
-        let shape = [
-            state.units.len(),
-            setup.rules.recruits.len(),
-            setup.norms.equipment.len(),
-        ];
-        let command = command.map(|(setup, bytes)| Command::restore(&setup.rules, bytes, shape));
+        let shape = Shape {
+            formations: state.units.len(),
+            classes: setup.rules.recruits.len(),
+            equipment: setup.norms.equipment.len(),
+            goods: kinds,
+        };
+        let command = command.map(|(setup, bytes)| Command::restore(setup, bytes, &shape));
         let command = command.transpose()?;
         Ok(Self::assemble(setup, state, command, date, goods, people))
     }
@@ -219,12 +261,14 @@ impl Forces {
             structure: state.organization.structure(date),
             state,
             command,
+            founded: setup.organization.formations().len(),
             strengths: Vec::new(),
             targets: Rows::default(),
             abilities: Vec::new(),
             levels: Vec::new(),
             changes: vec![Change::default(); count],
             arrived: vec![0; count],
+            joined: BTreeMap::new(),
             supply: Supply::new(count, setup.norms.stocks.len()),
         };
         forces.levels = forces.levels_on(date);
@@ -262,19 +306,34 @@ impl Forces {
         postcard::to_allocvec(&self.state).expect("состояние всегда можно записать")
     }
 
-    /// Порядок значений, которые отдаёт `write_row`.
-    pub(crate) fn series(&self) -> Vec<SeriesKey> {
+    /// Ряды подразделений, начиная с номера `first`, в том порядке, в котором их значения отдаёт
+    /// `write_row`. У тех, кого создали распоряжения, среди рядов есть и остатки: книги знают
+    /// только о рядах сценария.
+    pub(crate) fn series(&self, first: usize) -> Vec<SeriesKey> {
         let mut metrics = vec![Metric::Ability];
         metrics.extend(Factor::ALL.map(Metric::Factor));
         metrics.extend(Term::ALL.map(Metric::Term));
         metrics.extend([Metric::Activity, Metric::Focus, Metric::Arrived]);
+        if self.command.is_some() {
+            metrics.push(Metric::Status);
+        }
         let mut keys = Vec::new();
-        for (id, formation) in self.state.organization.formations().iter() {
+        for id in self.ids().skip(first) {
+            let formation = self.formation(id);
+            if id.index() >= self.founded {
+                let people = self.classes().map(|class| holding(formation.people, class));
+                let goods = self.kept_goods();
+                let goods = goods.map(|good| holding(formation.goods, good));
+                keys.extend(people.chain(goods).map(|holding| SeriesKey {
+                    subject: Subject::Holding(holding),
+                    metric: Metric::Balance,
+                }));
+            }
             let subject = Subject::Formation(id);
-            keys.extend(metrics.iter().map(|metric| SeriesKey {
-                subject,
-                metric: *metric,
-            }));
+            let office = [Metric::Overload, Metric::ReportAge];
+            let office = office.into_iter().filter(|_| self.desk(id).is_some());
+            let metrics = metrics.iter().copied().chain(office);
+            keys.extend(metrics.map(|metric| SeriesKey { subject, metric }));
             for stock in &self.norms.stocks {
                 let subject = Subject::Holding(holding(formation.goods, stock.good));
                 keys.extend(
@@ -285,8 +344,21 @@ impl Forces {
         keys
     }
 
-    pub(crate) fn write_row(&self, row: &mut Vec<i64>) {
+    pub(crate) fn write_row(
+        &self,
+        date: SimDate,
+        goods: &Book<GoodId>,
+        people: &Book<PersonClassId>,
+        row: &mut Vec<i64>,
+    ) {
         for id in self.ids() {
+            let formation = self.formation(id);
+            if id.index() >= self.founded {
+                let classes = self.classes();
+                row.extend(classes.map(|class| people.balance(formation.people, class).raw()));
+                let kept = self.kept_goods();
+                row.extend(kept.map(|good| goods.balance(formation.goods, good).raw()));
+            }
             let ability = self.ability(id);
             let change = &self.changes[id.index()];
             row.push(millionths(ability.value));
@@ -297,9 +369,31 @@ impl Forces {
                 self.state(id).focus as i64,
                 self.arrived[id.index()],
             ]);
+            if self.command.is_some() {
+                row.push(formation.status as i64);
+            }
+            if let Some(desk) = self.desk(id) {
+                row.extend([millionths(desk.overload()), i64::from(desk.age(date))]);
+            }
             let stocks = 0..self.norms.stocks.len();
             row.extend(stocks.flat_map(|index| self.supply.turnover(id, index)));
         }
+    }
+
+    /// Сколько подразделений в мире, включая расформированные.
+    pub(crate) fn count(&self) -> usize {
+        self.state.units.len()
+    }
+
+    fn classes(&self) -> impl Iterator<Item = PersonClassId> + use<> {
+        (0..self.rules.recruits.len()).map(PersonClassId::from_index)
+    }
+
+    /// Все товары, которые бывают у подразделений.
+    fn kept_goods(&self) -> impl Iterator<Item = GoodId> {
+        let machines = self.norms.equipment.iter();
+        let machines = machines.flat_map(|(_, class)| [class.ready, class.broken]);
+        machines.chain(self.norms.stocks.iter().map(|stock| stock.good))
     }
 
     fn formation(&self, id: FormationId) -> &Formation {
@@ -313,11 +407,61 @@ impl Forces {
     fn levels_on(&self, date: SimDate) -> Vec<Share> {
         let level = |id: FormationId| {
             let mut patches = self.activity[id.index()].iter();
-            patches
-                .find(|patch| (patch.from..=patch.until).contains(&date))
-                .map_or(Share::ZERO, |patch| patch.level)
+            let patch = patches.find(|patch| (patch.from..=patch.until).contains(&date));
+            let patch = patch.filter(|_| self.is_ready_to_act(id));
+            patch.map_or(Share::ZERO, |patch| patch.level)
         };
         self.ids().map(level).collect()
+    }
+
+    /// Отдыхающие, а также те, кого собирают или расформировывают, в боях не участвуют. Вместе со
+    /// штабом отдыхают все, кем он командует.
+    fn is_ready_to_act(&self, id: FormationId) -> bool {
+        let mut chiefs = self.structure.chiefs(id);
+        self.formation(id).status == Status::Active
+            && chiefs.all(|chief| self.formation(chief).status != Status::Restoring)
+    }
+
+    /// Сколько людей и техники сейчас у подразделения.
+    fn strength(
+        &self,
+        id: FormationId,
+        goods: &Book<GoodId>,
+        people: &Book<PersonClassId>,
+    ) -> Strength {
+        let mut strength = Strength::default();
+        let classes = self.rules.recruits.len();
+        recount(
+            &mut strength,
+            self.formation(id),
+            &self.norms,
+            classes,
+            goods,
+            people,
+        );
+        strength
+    }
+
+    /// Заводит строки для подразделения, которое только что внесли в структуру.
+    fn grow(&mut self) {
+        let nobody = Opening {
+            training: Share::ZERO,
+            cohesion: Share::ZERO,
+        };
+        let classes = self.rules.recruits.len();
+        let unit = Unit::new(&self.norms, classes, &nobody);
+        let id = self.state.units.push(unit);
+        let machines = vec![0; self.norms.equipment.len()];
+        self.strengths.push(Strength {
+            people: vec![0; classes],
+            ready: machines.clone(),
+            broken: machines,
+        });
+        self.activity.push(Vec::new());
+        self.levels.push(Share::ZERO);
+        self.changes.push(Change::default());
+        self.arrived.push(0);
+        self.abilities.push(self.assess_one(id));
     }
 
     /// Пересчитывает то, что следует из книг и структуры: наличие и нормы запаса.
@@ -325,20 +469,9 @@ impl Forces {
         let formations = self.state.organization.formations();
         self.strengths
             .resize_with(formations.len(), Strength::default);
+        let classes = self.rules.recruits.len();
         for ((_, formation), strength) in formations.iter().zip(&mut self.strengths) {
-            strength.people.clear();
-            strength.people.resize(self.rules.recruits.len(), 0);
-            for (class, count) in people.holdings(formation.people) {
-                strength.people[class.index()] = count.raw();
-            }
-            let machines = |good: GoodId| goods.balance(formation.goods, good).units();
-            let classes = || self.norms.equipment.iter().map(|(_, class)| class);
-            strength.ready.clear();
-            let ready = classes().map(|class| machines(class.ready));
-            strength.ready.extend(ready);
-            strength.broken.clear();
-            let broken = classes().map(|class| machines(class.broken));
-            strength.broken.extend(broken);
+            recount(strength, formation, &self.norms, classes, goods, people);
         }
         let full = |_| Share::ONE;
         let full = self.norms.demand(&self.structure, &self.strengths, full);
@@ -347,13 +480,14 @@ impl Forces {
 
     /// Способность каждого подразделения по нынешнему наличию и состоянию.
     fn assess(&self) -> Vec<Ability> {
-        let ability = |id: FormationId| {
-            let staff = &self.norms.establishments[self.formation(id).establishment];
-            let strength = &self.strengths[id.index()];
-            self.rules
-                .ability(&self.norms, staff, strength, self.state(id))
-        };
-        self.ids().map(ability).collect()
+        self.ids().map(|id| self.assess_one(id)).collect()
+    }
+
+    fn assess_one(&self, id: FormationId) -> Ability {
+        let staff = &self.norms.establishments[self.formation(id).establishment];
+        let strength = &self.strengths[id.index()];
+        self.rules
+            .ability(&self.norms, staff, strength, self.state(id))
     }
 
     /// Начало дня: кто кому подчинён сегодня.
@@ -397,7 +531,7 @@ impl Forces {
 
     /// Чем заняться прежде всего на этой неделе.
     fn choose_tasks(&mut self, date: SimDate, journal: &mut Journal) {
-        for id in self.ids() {
+        for id in self.ids().filter(|id| self.structure.is_present(*id)) {
             let staff = &self.norms.establishments[self.formation(id).establishment];
             let strength = &self.strengths[id.index()];
             let choice = self
@@ -418,24 +552,27 @@ impl Forces {
 
     /// P45: как день изменил подготовку, организованность, усталость и обеспеченность.
     pub(crate) fn live(&mut self, people: &System<PersonClassId>) {
-        let recruit = |training: &f64| Arrival {
-            count: 0,
-            training: *training,
-            cohesion: 0.0,
-        };
-        let mut day = Day {
-            arrived: self.rules.recruits.iter().map(recruit).collect(),
-            ..Day::default()
-        };
+        let mut day = Day::default();
         for id in self.ids() {
             let formation = &self.state.organization.formations()[id];
             let staff = &self.norms.establishments[formation.establishment];
             let strength = &self.strengths[id.index()];
             day.activity = fraction(self.levels[id.index()]);
-            for (class, arrival) in day.arrived.iter_mut().enumerate() {
-                let class = PersonClassId::from_index(class);
-                arrival.count = people.received(formation.people, class);
-            }
+            let joined = self.joined.get(&id);
+            let recruits = self.rules.recruits.iter().enumerate();
+            let arrivals = recruits.map(|(class, training)| {
+                let mut arrival = Arrival {
+                    count: people.received(formation.people, PersonClassId::from_index(class)),
+                    training: *training,
+                    cohesion: 0.0,
+                };
+                if let Some(joined) = joined {
+                    arrival.join(joined[class]);
+                }
+                arrival
+            });
+            day.arrived.clear();
+            day.arrived.extend(arrivals);
             self.arrived[id.index()] = day.arrived.iter().map(|arrival| arrival.count).sum();
             day.fed.clear();
             day.fed.extend_from_slice(self.supply.fed(id));
@@ -496,14 +633,74 @@ impl Forces {
         let before = std::mem::replace(&mut self.abilities, abilities);
         for id in self.ids() {
             let (before, change) = (&before[id.index()], &self.changes[id.index()]);
-            check_terms(before, self.ability(id), change).map_err(|(factor, gap)| ForcesError {
-                formation: self.formation(id).key.clone(),
-                factor,
-                gap,
+            check_terms(before, self.ability(id), change).map_err(|(factor, gap)| {
+                ForcesError::Terms {
+                    formation: self.formation(id).key.clone(),
+                    factor,
+                    gap,
+                }
             })?;
+        }
+        self.check_roads(goods, people)
+    }
+
+    /// На счёте дороги лежит ровно то, что записано в грузах.
+    fn check_roads(
+        &self,
+        goods: &Book<GoodId>,
+        people: &Book<PersonClassId>,
+    ) -> Result<(), ForcesError> {
+        let Some(command) = &self.command else {
+            return Ok(());
+        };
+        for (army, road) in command.transit.iter().enumerate() {
+            let (mut classes, mut stock) = (BTreeMap::new(), BTreeMap::new());
+            let cargo = command.state.cargo.iter();
+            for cargo in cargo.filter(|cargo| self.army_of(cargo.to()) == army) {
+                cargo.count_in(&mut classes, &mut stock);
+            }
+            let fits = holds(people, road.people, &classes) && holds(goods, road.goods, &stock);
+            if !fits {
+                let account = goods.accounts()[road.goods].key.clone();
+                return Err(ForcesError::Road { account });
+            }
         }
         Ok(())
     }
+}
+
+/// Пересчитывает людей и технику подразделения по книгам.
+fn recount(
+    strength: &mut Strength,
+    formation: &Formation,
+    norms: &Norms,
+    classes: usize,
+    goods: &Book<GoodId>,
+    people: &Book<PersonClassId>,
+) {
+    strength.people.clear();
+    strength.people.resize(classes, 0);
+    for (class, count) in people.holdings(formation.people) {
+        strength.people[class.index()] = count.raw();
+    }
+    let machines = |good: GoodId| goods.balance(formation.goods, good).units();
+    let classes = || norms.equipment.iter().map(|(_, class)| class);
+    strength.ready.clear();
+    let ready = classes().map(|class| machines(class.ready));
+    strength.ready.extend(ready);
+    strength.broken.clear();
+    let broken = classes().map(|class| machines(class.broken));
+    strength.broken.extend(broken);
+}
+
+/// Лежит ли на счёте именно это и ничего больше.
+fn holds<A: Asset>(book: &Book<A>, account: A::Account, expected: &BTreeMap<A, i64>) -> bool {
+    let found = book.holdings(account).iter();
+    let found = found.map(|(asset, amount)| (asset, amount.raw()));
+    let expected = expected.iter().map(|(asset, amount)| (asset, *amount));
+    found
+        .filter(|(_, amount)| *amount != 0)
+        .eq(expected.filter(|(_, amount)| *amount != 0))
 }
 
 /// Сумма слагаемых обязана равняться изменению величины.

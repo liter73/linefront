@@ -661,8 +661,8 @@ fn forces_resume_from_sections() {
     }
 }
 
-/// Эталон: другое значение означает, что расчёт войск изменился. На всех системах он один.
-/// Полученное, израсходованное и выданное подчинённым объясняют остаток каждого дня.
+/// Полученное, израсходованное и выданное подчинённым объясняют остаток каждого дня. Люди приходят
+/// по потокам сценария и по распоряжениям.
 #[test]
 fn supply_series_explain_every_balance() {
     let scenario = Scenario::from_files(&scenario_files("two-banks")).unwrap();
@@ -673,7 +673,7 @@ fn supply_series_explain_every_balance() {
         keys.iter().position(|other| *other == key)
     };
     let mut before = sim.row();
-    let (mut handed_out, mut arrived) = (0, 0);
+    let (mut handed_out, mut arrived, mut moved) = (0, 0, 0);
     for record in run(&mut sim, "2000-03-15") {
         let forces = forces(&sim);
         let structure = forces.organization().structure(record.date);
@@ -708,14 +708,28 @@ fn supply_series_explain_every_balance() {
             let recruits = scenario.people.flows.iter();
             let recruits = recruits.filter(|(_, def)| def.to == Some(unit.people));
             let came: i64 = recruits.map(|(id, _)| done(BookKind::People, id)).sum();
-            assert_eq!(value(Subject::Formation(id), Metric::Arrived), came);
+            let own = record.events.iter();
+            let own = own.filter(|event| event.subject == Subject::Formation(id));
+            let brought = own.filter_map(|event| match &event.kind {
+                EventKind::CargoArrived { items, .. } => Some(items),
+                _ => None,
+            });
+            let people = brought.flatten();
+            let people = people.filter(|(item, _)| item.book == BookKind::People);
+            let brought: i64 = people.map(|(_, count)| count).sum();
+            assert_eq!(
+                value(Subject::Formation(id), Metric::Arrived),
+                came + brought
+            );
             arrived += came;
+            moved += brought;
         }
         before.clone_from(&record.row);
     }
-    assert!(handed_out > 0 && arrived > 0);
+    assert!(handed_out > 0 && arrived > 0 && moved > 0);
 }
 
+/// Эталон: другое значение означает, что расчёт войск изменился. На всех системах он один.
 #[test]
 fn golden_forces_hash() {
     let mut sim = changed(&[]);

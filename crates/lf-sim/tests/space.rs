@@ -330,9 +330,9 @@ fn no_speed_no_motion() {
     let days = run(&mut sim, "2000-12-31");
     let space = sim.space().unwrap();
     assert_eq!((space.picture(), space.areas()), (&field, &areas));
-    // Войска при этом живут своей жизнью: меняется только то, чем они заняты.
+    // Войска при этом живут своей жизнью, а на карте не происходит ничего.
     let mut events = days.iter().flat_map(|record| &record.events);
-    assert!(events.all(|event| matches!(event.kind, EventKind::FocusChanged { .. })));
+    assert!(events.all(|event| matches!(event.subject, Subject::Formation(_))));
 }
 
 #[test]

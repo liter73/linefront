@@ -465,6 +465,14 @@ impl SaveFile {
         )
     }
 
+    /// Все события за дни [from, to].
+    pub fn events(&self, from: SimDate, to: SimDate) -> Result<Vec<Event>, StoreError> {
+        self.many(
+            "SELECT data FROM event WHERE day >= ?1 AND day <= ?2 ORDER BY id",
+            params![from.days(), to.days()],
+        )
+    }
+
     /// Эпизоды сущности, которые длились хотя бы один день из [from, to].
     pub fn episodes_of(
         &self,

@@ -158,7 +158,8 @@ impl Share {
 }
 
 impl Qty {
-    const ONE: i64 = 10i64.pow(Self::DECIMALS);
+    /// Сколько наименьших долей в целой единице.
+    pub const ONE: i64 = 10i64.pow(Self::DECIMALS);
 
     /// Целое число единиц: машины, штуки.
     pub fn whole(count: i64) -> Result<Self, NumError> {

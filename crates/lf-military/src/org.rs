@@ -61,6 +61,17 @@ pub enum Status {
     Disbanded,
 }
 
+impl Status {
+    /// Порядок равен номеру, который стоит в рядах.
+    pub const ALL: [Self; 5] = [
+        Self::Forming,
+        Self::Active,
+        Self::Restoring,
+        Self::Disbanding,
+        Self::Disbanded,
+    ];
+}
+
 /// Подразделение. Людей и технику оно держит на своих счетах в книгах, здесь их нет.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Formation {

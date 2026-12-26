@@ -129,6 +129,14 @@ pub enum EventKind {
         /// Остатки получателя и насколько они выросли.
         items: Vec<(HoldingRef, i64)>,
     },
+    /// Получателя уже нет или мест у него не хватило, остаток едет к другому. Предмет — тот, кому
+    /// его везли.
+    CargoTurned {
+        id: DirectiveId,
+        to: FormationId,
+        /// Остатки на счёте дороги и сколько из них едет дальше.
+        items: Vec<(HoldingRef, i64)>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -389,6 +389,26 @@ fn reads_planned_orders() {
     assert!(holdings.len() == 4 && holdings.iter().all(|(_, count)| count.raw() == 0));
 }
 
+/// Новому подразделению могут понадобиться те, кого у страны раньше не было. Дорога и штабы
+/// показывают и их остаток.
+#[test]
+fn the_road_carries_whatever_a_new_formation_needs() {
+    let mut files = scenario_files("two-banks");
+    let order = "2000-02-01,west.hq,west.c2,form,west.r1,,,Полк с призывниками,brigade,east.rifle,";
+    with_orders(&mut files, order);
+    let scenario = Scenario::from_files(&files).unwrap();
+    let road = scenario.command.as_ref().unwrap().transit[0].people;
+    let headquarters = find(scenario.forces.as_ref().unwrap(), "west.hq");
+    let forces = scenario.forces.as_ref().unwrap();
+    let reserve = forces.organization.formations()[headquarters].people;
+    let conscripts = PersonClassId(3);
+    for account in [road, reserve] {
+        let mut rows = scenario.people.opening.iter();
+        let row = rows.find(|(place, class, _)| (*place, *class) == (account, conscripts));
+        assert!(row.is_some_and(|(.., count)| count.raw() == 0));
+    }
+}
+
 #[test]
 fn mistakes_in_orders_name_the_line() {
     let error = |rows: &str| {
@@ -441,7 +461,23 @@ fn mistakes_in_orders_name_the_line() {
         ),
         (
             "2000-02-01,west.hq,west.b22,disband,west.b22,,,,,,",
-            "в него самого",
+            "«west.b22» не может передать что-то самому себе",
+        ),
+        (
+            "2000-02-01,west.hq,west.hq,restore,,,,,,,",
+            "«west.hq» не может приказать это самому себе",
+        ),
+        (
+            "2000-02-01,west.hq,west.b22,hand_over,west.b22,,tank 1,,,,",
+            "«west.b22» не может передать что-то самому себе",
+        ),
+        (
+            "2000-02-01,west.hq,west.b22,hand_over,east.r11,,tank 1,,,,",
+            "«east.r11» принадлежит другой стране",
+        ),
+        (
+            "2000-02-01,west.hq,west.b22,disband,east.r11,,,,,,",
+            "«east.r11» принадлежит другой стране",
         ),
         (
             "2000-02-01,west.hq,west.c2,form,west.b11,,,Новая,brigade,west.mech,",
@@ -557,6 +593,14 @@ fn a_broken_section_is_refused() {
         ),
         (
             change(|command| command.orders[0].order = Order::Restore),
+            lost,
+        ),
+        (
+            change(|command| {
+                let items = vec![(Item::People(PersonClassId(0)), 1); 2];
+                let order = &mut command.orders[0];
+                (order.order, order.creates) = (Order::Replenish { items }, None);
+            }),
             lost,
         ),
         (

@@ -132,8 +132,10 @@ impl CommandSetup {
             count += usize::from(creates);
             let others = planned.order.others().iter();
             check(others.clone().all(|id| id.index() < count))?;
-            let items = planned.order.items().iter();
-            check(items.clone().all(|(id, count)| item(id) && *count > 0))?;
+            let items = planned.order.items();
+            check(items.iter().all(|(id, count)| item(id) && *count > 0))?;
+            let kinds: BTreeSet<Item> = items.iter().map(|(id, _)| *id).collect();
+            check(kinds.len() == items.len())?;
             check(planned.date > scenario.start && planned.date >= last)?;
             last = planned.date;
 
