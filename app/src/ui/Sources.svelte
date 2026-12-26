@@ -6,7 +6,15 @@
   let { sources }: { sources: SourceInfo[] } = $props();
   let dialog: HTMLDialogElement;
 
+  /** Тексты лицензий велики и нужны редко, поэтому читаются по нажатию. */
+  let licenses = $state<string | null>(null);
+
   export const open = () => dialog.showModal();
+
+  async function readLicenses() {
+    const answer = await fetch("licenses.txt");
+    licenses = answer.ok ? await answer.text() : "Тексты лицензий есть только в собранной программе.";
+  }
 </script>
 
 <dialog
@@ -28,6 +36,13 @@
         </dd>
       {/each}
     </dl>
+    <h2>Чужие части программы</h2>
+    <p>Окно нарисовано с помощью MapLibre, Svelte и Tauri, шрифт Fira Sans.</p>
+    {#if licenses === null}
+      <button onclick={readLicenses}>Показать лицензии</button>
+    {:else}
+      <pre>{licenses}</pre>
+    {/if}
   </div>
 </dialog>
 
@@ -60,6 +75,23 @@
 
   h1 {
     font-size: 22px;
+  }
+
+  h2 {
+    margin: 26px 0 4px;
+    padding-top: 18px;
+    border-top: 1px solid var(--rule);
+    font-size: 17px;
+  }
+
+  div > button {
+    margin-top: 10px;
+  }
+
+  pre {
+    margin: 12px 0 0;
+    font: 13px/1.4 var(--narrow);
+    white-space: pre-wrap;
   }
 
   dt {

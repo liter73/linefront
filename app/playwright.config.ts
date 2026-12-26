@@ -9,11 +9,19 @@ export default defineConfig({
   expect: { timeout: 20_000 },
   workers: 2,
   reporter: "list",
-  use: {
-    // На Windows окно программы рисует Edge, поэтому там проверяется он.
-    channel: process.env.LINEFRONT_BROWSER,
-    launchOptions: { args },
-    viewport: { width: 1280, height: 720 },
-    screenshot: "only-on-failure",
-  },
+  projects: [
+    {
+      name: "window",
+      testMatch: "window.spec.ts",
+      use: {
+        // На Windows окно программы рисует Edge, поэтому там проверяется он.
+        channel: process.env.LINEFRONT_BROWSER,
+        launchOptions: { args },
+        viewport: { width: 1280, height: 720 },
+        screenshot: "only-on-failure",
+      },
+    },
+    // Собранная программа Windows. Браузер внутри неё свой, поэтому настройки ему не нужны.
+    { name: "program", testMatch: "program.spec.ts" },
+  ],
 });

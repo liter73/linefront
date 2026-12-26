@@ -30,7 +30,8 @@ export async function startBridge(): Promise<Bridge> {
     async stop() {
       program.kill();
       await once(program, "exit");
-      rmSync(folder, { recursive: true });
+      // Windows отпускает файлы закрытой программы не сразу.
+      rmSync(folder, { recursive: true, maxRetries: 20, retryDelay: 100 });
     },
   };
 }

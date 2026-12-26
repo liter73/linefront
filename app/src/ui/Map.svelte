@@ -43,7 +43,7 @@
       const margin = 1.12;
       const [x, y] = [(west + east) / 2, (south + north) / 2];
       const [dx, dy] = [((east - west) / 2) * margin, ((north - south) / 2) * margin];
-      map = new maplibre.Map({
+      const settings: maplibre.MapOptions = {
         container,
         style: mapStyle(world.map),
         bounds: [toMap(x - dx, y - dy), toMap(x + dx, y + dy)],
@@ -56,7 +56,17 @@
         touchPitch: false,
         canvasContextAttributes: { antialias: true },
         fadeDuration: 120,
-      });
+      };
+      try {
+        map = new maplibre.Map(settings);
+      } catch {
+        // Остальное окно работает и без карты, поэтому это не повод закрывать мир.
+        world.problem =
+          "Карту нарисовать не удалось: видеокарта или её драйвер не поддерживает WebGL 2. " +
+          "Обновите драйвер видеокарты. Площади, события и лента дат работают и без карты.";
+        busy = false;
+        return;
+      }
       map.touchZoomRotate.disableRotation();
       map.keyboard.disableRotation();
       for (const [name, image] of icons()) map.addImage(name, image, { sdf: true });

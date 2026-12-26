@@ -200,6 +200,8 @@ test("лентой управляют мышь и клавиатура", async (
   await expect(shown(page)).not.toHaveText("1 января 2000");
   await page.keyboard.press("Space");
   await expect(button(page, "Показать день за днём")).toBeVisible();
+  // День, который уже читался, успевает появиться, но следующий не приходит.
+  await page.waitForTimeout(300);
   const stopped = await shown(page).textContent();
   await page.waitForTimeout(400);
   await expect(shown(page)).toHaveText(stopped!);
@@ -238,6 +240,20 @@ test("плохой файл назван словами, работать мож
   await expect(shown(page)).toHaveText("1 января 2000");
 });
 
+test("без видеокарты окно объясняет, что случилось, и работает дальше", async ({ page, bridge: _ }) => {
+  await page.addInitScript(() => {
+    HTMLCanvasElement.prototype.getContext = () => null;
+  });
+  await page.reload();
+  await create(page, /Два берега/);
+  await expect(page.getByRole("alert")).toContainText("Карту нарисовать не удалось");
+  await button(page, "Закрыть").click();
+  await count(page, "30 дней");
+  await ruler(page).press("Home");
+  await expect(shown(page)).toHaveText("1 января 2000");
+  await expect(page.getByRole("alert")).toBeHidden();
+});
+
 for (const [width, height] of [[1280, 720], [1920, 1080]] as const) {
   test(`настоящая карта помещается в окно ${width}×${height}`, async ({ page, bridge: _ }) => {
     await page.setViewportSize({ width, height });
@@ -263,6 +279,8 @@ for (const [width, height] of [[1280, 720], [1920, 1080]] as const) {
     expect((await spot(page, tones.plus)).count).toBeGreaterThan(500);
     await button(page, "Источники карты").click();
     await expect(page.getByRole("dialog")).toContainText("Copernicus");
+    await button(page, "Показать лицензии").click();
+    await expect(page.getByRole("dialog")).toContainText("MapLibre contributors");
     await page.keyboard.press("Escape");
     await expect(page.getByRole("dialog")).toBeHidden();
     await page.getByRole("combobox", { name: "Найти город или объект" }).fill("Киев");

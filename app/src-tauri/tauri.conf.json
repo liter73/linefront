@@ -16,7 +16,8 @@
         "width": 1360,
         "height": 860,
         "minWidth": 1000,
-        "minHeight": 640
+        "minHeight": 640,
+        "additionalBrowserArgs": "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --enable-unsafe-swiftshader"
       }
     ],
     "security": {

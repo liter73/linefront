@@ -33,12 +33,71 @@ jobs:
         run: cargo fmt --all --check
       - name: Линтер
         if: runner.os == 'Linux'
-        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+        run: cargo clippy --all-targets --locked -- -D warnings
       - name: Тесты
-        run: cargo test --workspace --locked
+        run: cargo test --locked
       - name: Поле контроля в WebAssembly
         if: runner.os == 'Linux'
         run: |
           rustup target add wasm32-wasip1
           cargo build --locked --release -p lf-spatial --example field_hash --no-default-features --target wasm32-wasip1
           node --no-warnings tools/ci/run-wasi.mjs target/wasm32-wasip1/release/examples/field_hash.wasm
+
+  window:
+    name: Окно (Windows)
+    runs-on: windows-latest
+    env:
+      # Один набор настроек на все сборки, чтобы Tauri не собирался дважды.
+      SETTINGS: --locked --release -p linefront-app --features tauri/custom-protocol
+    defaults:
+      run:
+        shell: bash
+        working-directory: app
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: window-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
+      - run: npm ci
+      - name: Типы и части окна по отдельности
+        run: |
+          npm run check
+          npm test
+      - run: npm run build
+      - name: Линтер
+        run: cargo clippy $SETTINGS --all-targets -- -D warnings
+      - name: Просьбы окна
+        run: |
+          cargo test $SETTINGS
+          cargo build $SETTINGS --example bridge
+      - name: Окно в Edge
+        env:
+          LINEFRONT_BROWSER: msedge
+        run: npm run test:window
+      # Программа собирается последней, поэтому скачать можно ровно то, что проверено.
+      - name: Программа
+        run: npm run tauri build -- --no-bundle -- --locked
+      - name: Собранная программа в своём окне
+        run: npm run test:program
+      - run: cp ../target/release/linefront-app.exe Linefront.exe
+      - name: Программа для скачивания
+        uses: actions/upload-artifact@v7
+        with:
+          name: Linefront для Windows
+          path: app/Linefront.exe
+          if-no-files-found: error
+      - name: Снимки окна
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: Снимки окна
+          path: app/test-results

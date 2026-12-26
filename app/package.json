@@ -5,10 +5,11 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "vite build",
+    "build": "vite build && node --no-warnings tools/licenses.ts",
     "check": "svelte-check --tsconfig ./tsconfig.json --fail-on-warnings",
     "test": "vitest run",
-    "test:window": "playwright test --trace off",
+    "test:window": "playwright test --trace off --project window",
+    "test:program": "playwright test --trace off --project program",
     "pictures": "node --no-warnings tools/pictures.ts",
     "tauri": "tauri"
   },
