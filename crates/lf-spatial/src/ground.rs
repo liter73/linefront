@@ -5,11 +5,22 @@ use lf_core::id::{Id, StateId};
 
 const NO_STATE: u16 = u16::MAX;
 
+/// Клетка, которую граница делит между странами разных сторон.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Shared {
+    pub cell: CellId,
+    /// Какая доля клетки принадлежит стране стороны «плюс».
+    pub plus: f64,
+    /// Страна стороны «плюс» и страна стороны «минус».
+    pub states: [StateId; 2],
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Ground {
     open: Vec<bool>,
     state: Vec<u16>,
     ease: Vec<f32>,
+    pub(crate) shared: Vec<Shared>,
 }
 
 impl Ground {
@@ -19,6 +30,7 @@ impl Ground {
             open: vec![false; cells],
             state: vec![NO_STATE; cells],
             ease: vec![1.0; cells],
+            shared: Vec::new(),
         }
     }
 

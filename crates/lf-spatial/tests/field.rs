@@ -45,7 +45,9 @@ fn straight_front_speed() {
 
 #[test]
 fn still_circle_keeps_area() {
-    let mut world = circle(3, 95.5, 95.5, 15.0);
+    // Давление в дальнем углу включает расчёт вокруг круга, но до него не достаёт.
+    let corner = |x, y| if x < 10.0 && y < 10.0 { 0.08 } else { 0.0 };
+    let mut world = circle(3, 95.5, 95.5, 15.0).push(corner);
     let (sum, radius) = (world.sum(), world.ray(95.5, 95.5, 0.0));
     world.run(365);
     assert!(((world.sum() - sum) / sum).abs() < 1e-9);
@@ -168,13 +170,27 @@ fn line_leaves_zero_speed_zone() {
     }
 }
 
+/// Извилистая граница движется там, где на неё давят, а вдали от давления не меняется ни в одной
+/// клетке. Соседние блоки при этом считаются с разной силой выравнивания, площадь сходится.
 #[test]
-fn still_world_stays_still() {
-    let mut world = strip(4, 100.3);
-    let before = world.line(20, 0);
-    world.run(365);
-    assert!((world.line(20, 0) - before).abs() < 0.01);
-    assert_eq!(world.gained, 0.0);
+fn quiet_line_does_not_move() {
+    let coast = |x: f64, y: f64| 32.0 + 3.0 * libm::sin(x / 2.0) - y;
+    let mut world = Plain::new(9, 1, coast).push(|x, _| match x {
+        x if x < 40.0 => 1.0,
+        x if (200.0..240.0).contains(&x) => 0.1,
+        _ => 0.0,
+    });
+    let (start, area) = (world.field.clone(), world.area());
+    world.run(20);
+    adds_up(&world, area);
+    assert!(world.gained > 700.0, "{}", world.gained);
+    // Последний блок с давлением четвёртый, его сосед пятый. Дальше тихо.
+    for (cell, value) in world.values() {
+        let (x, y) = common::place(&world.grid, cell);
+        if x > 320.0 {
+            assert_eq!(value, start.at(cell), "клетка {x}, {y}");
+        }
+    }
 }
 
 #[test]

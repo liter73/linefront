@@ -5,7 +5,7 @@ use lf_core::id::Id;
 use lf_spatial::{ControlField, Grid, Ground, SpeedMap};
 
 /// Меняется только вместе с правилом поля, см. docs/TESTING.md, раздел 4.
-pub const HASH: &str = "dff6cd87b8b5d1c1f0a5834dcc6251bf6051cbf1075b7ac6ab7095c874e430b2";
+pub const HASH: &str = "95fa9352e47482e5a1cd11c36ab48c22338ce641dd6bdfe87fc6a40de884c61d";
 
 pub fn hash() -> String {
     let grid = Grid::new(Theatre {

@@ -7,7 +7,8 @@ use lf_core::date::SimDate;
 use lf_core::geo::{CellId, MapPoint, Side};
 use lf_core::id::{Id, StateId};
 use lf_spatial::{
-    ControlField, Grid, Ground, Line, SiteChange, SiteControl, StateArea, areas, contour,
+    ControlField, Grid, Ground, Line, SiteChange, SiteControl, SpeedMap, StateArea, areas, contour,
+    opening, split_border,
 };
 
 fn front(world: &Plain, level: f64) -> Vec<Line> {
@@ -235,4 +236,54 @@ fn site_needs_clear_change() {
         Some(SiteChange::Taken(Side::Plus))
     );
     assert_eq!(site.update(0.8, day(9)), None);
+}
+
+#[test]
+fn border_cells_are_shared_by_the_border_itself() {
+    // Граница идёт наискосок и режет клетки: слева от неё «плюс», справа «минус».
+    let grid = grid(1, 1);
+    let border = |y: f64| 20.3 + 0.4 * y;
+    let mut ground = Ground::closed(grid.cells());
+    let mut sides = vec![None; grid.cells()];
+    for id in (0..grid.cells()).map(CellId::from_index) {
+        let (x, y) = place(&grid, id);
+        let west = x < border(y);
+        ground.open(id, Some(StateId(u32::from(!west))));
+        sides[id.index()] = Some(if west { Side::Plus } else { Side::Minus });
+    }
+    let origin = grid.cell_center(cell(&grid, 0, 0));
+    let point = |y: f64| MapPoint {
+        x: origin.x + border(y) * 1000.0,
+        y: origin.y + y * 1000.0,
+    };
+    let outlines = [vec![point(-0.5), point(63.5)]];
+    split_border(&grid, &mut ground, &sides, &outlines);
+    let mut field = opening(&grid, &ground, &sides, &outlines);
+
+    // В первый день каждая страна целиком у себя, и площадь считается по самой границе.
+    let first = areas(&ground, &field, 2).by_state;
+    assert!(first[0].minus < 1e-9 && first[1].plus < 1e-9, "{first:?}");
+    let expected = 64.0 * (20.8 + 0.4 * 31.5);
+    assert!(
+        (first[0].plus - expected).abs() < 0.01 * expected,
+        "{first:?}, а должно быть {expected}"
+    );
+
+    // Линия уходит в чужую страну: прирост весь оттуда, своя земля остаётся своей.
+    let mut speed = SpeedMap::new(&grid);
+    for id in (0..grid.cells()).map(CellId::from_index) {
+        speed.add(id, 0.3);
+    }
+    for _ in 0..10 {
+        field.day(&ground, &speed).unwrap();
+    }
+    let last = areas(&ground, &field, 2).by_state;
+    assert!(last[0].minus < 1e-9, "{last:?}");
+    assert!((last[0].plus - first[0].plus).abs() < 1e-6, "{last:?}");
+    // Три километра поперёк границы, длина границы 64 · √(1 + 0,4²) км.
+    let gained = 3.0 * 64.0 * 1.16_f64.sqrt();
+    assert!(
+        (last[1].plus - gained).abs() < 0.05 * gained,
+        "{last:?}, а должно быть {gained}"
+    );
 }

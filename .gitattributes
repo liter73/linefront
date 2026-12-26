@@ -1,1 +1,3 @@
 * text=auto eol=lf
+data/scenarios/ukraine-2022/*.geojson linguist-generated=true
+data/scenarios/ukraine-2022/sites.csv linguist-generated=true

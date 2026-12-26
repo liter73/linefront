@@ -1,0 +1,122 @@
+# Мир на вечер 23 февраля 2022 года. Первый день, который считает программа, — 24 февраля.
+# Карту собирает tools/map/build.py, этот файл написан вручную.
+key = "ukraine-2022"
+name = "Украина, 24 февраля 2022 года"
+start = "2022-02-23"
+
+[theatre]
+# Широта и долгота центра карты.
+center = [49.5, 33.5]
+# Блоков по 64 км: с запада на восток и с юга на север.
+tiles = [28, 24]
+# Какую долю скорости оставляет линии река.
+river_ease = 0.1
+
+# role: plus и minus — стороны, plus-access и minus-access — страны, пустившие войска стороны,
+# closed — страны, куда линия не заходит.
+[[state]]
+key = "ukraine"
+name = "Украина"
+role = "plus"
+
+[[state]]
+key = "russia"
+name = "Россия"
+role = "minus"
+
+[[state]]
+key = "belarus"
+name = "Белоруссия"
+role = "minus-access"
+
+[[state]]
+key = "moldova"
+name = "Молдавия"
+role = "closed"
+
+[[state]]
+key = "poland"
+name = "Польша"
+role = "closed"
+
+[[state]]
+key = "romania"
+name = "Румыния"
+role = "closed"
+
+[[state]]
+key = "slovakia"
+name = "Словакия"
+role = "closed"
+
+[[state]]
+key = "hungary"
+name = "Венгрия"
+role = "closed"
+
+[[state]]
+key = "lithuania"
+name = "Литва"
+role = "closed"
+
+[[state]]
+key = "latvia"
+name = "Латвия"
+role = "closed"
+
+[[state]]
+key = "bulgaria"
+name = "Болгария"
+role = "closed"
+
+[[state]]
+key = "serbia"
+name = "Сербия"
+role = "closed"
+
+[[state]]
+key = "georgia"
+name = "Грузия"
+role = "closed"
+
+[[table]]
+file = "borders.geojson"
+source = "Overture Maps, выпуск 2026-12-16.0, слой divisions; © OpenStreetMap contributors, Overture Maps Foundation"
+as_of = "2026-12-16"
+license = "ODbL 1.0"
+confidence = "confirmed"
+
+[[table]]
+file = "held.geojson"
+source = "VIINA 2.0, контроль населённых пунктов на 23.02.2022; Счастье и Станица Луганская по сообщению «Медузы» от 24.02.2022"
+as_of = "2022-02-23"
+license = "ODbL 1.0"
+confidence = "estimated"
+
+[[table]]
+file = "water.geojson"
+source = "Overture Maps, выпуск 2026-12-16.0, слой base; Каховское водохранилище: JRC Global Surface Water 1.4, EC JRC/Google"
+as_of = "2026-12-16"
+license = "ODbL 1.0"
+confidence = "confirmed"
+
+[[table]]
+file = "sites.csv"
+source = "Overture Maps, выпуск 2026-12-16.0, слои divisions и base; довоенная численность: GeoNames; порты: Администрация морских портов Украины и реестр морских портов России"
+as_of = "2026-12-16"
+license = "ODbL 1.0"
+confidence = "estimated"
+
+[[table]]
+file = "links.geojson"
+source = "Overture Maps, выпуск 2026-12-16.0, слой transportation; © OpenStreetMap contributors, Overture Maps Foundation"
+as_of = "2026-12-16"
+license = "ODbL 1.0"
+confidence = "estimated"
+
+[[table]]
+file = "relief.png"
+source = "Copernicus DEM GLO-90, выпуск 2021 года, среднее по клетке 1 км"
+as_of = "2021"
+license = "свободная, с указанием источника"
+confidence = "confirmed"

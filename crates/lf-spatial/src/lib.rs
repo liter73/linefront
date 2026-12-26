@@ -14,7 +14,7 @@ mod sites;
 mod speed;
 mod threads;
 
-pub use area::{Areas, StateArea, areas};
+pub use area::{Areas, StateArea, areas, split_border};
 pub use field::{ControlField, FieldDay, FieldError};
 pub use front::{Line, contour};
 pub use grid::Grid;

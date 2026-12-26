@@ -113,7 +113,10 @@ fn opening_field_follows_shapes() {
         "занято {held} км², а не {expected}"
     );
     // Граница, у которой никто не воюет, не отдаёт земли соседу.
-    assert!(areas.by_state[1].plus < 5.0, "{:?}", areas.by_state[1]);
+    for state in [1, 2] {
+        let foreign = areas.by_state[state].plus;
+        assert!(foreign < 0.5, "страна {state}: чужих {foreign} км²");
+    }
     assert_eq!(areas.by_state[3].plus + areas.by_state[3].minus, 0.0);
 }
 
@@ -320,12 +323,13 @@ fn frames_rebuild_the_field() {
 #[test]
 fn no_speed_no_motion() {
     let mut sim = with_speeds("");
-    let before = line(sim.space().unwrap(), 20.5);
-    let areas = sim.space().unwrap().areas().clone();
+    let (field, areas) = {
+        let space = sim.space().unwrap();
+        (space.picture().clone(), space.areas().clone())
+    };
     let days = run(&mut sim, "2000-12-31");
     let space = sim.space().unwrap();
-    assert!((line(space, 20.5) - before).abs() < 0.1);
-    assert!((space.areas().weighted_plus - areas.weighted_plus).abs() < 1e-6);
+    assert_eq!((space.picture(), space.areas()), (&field, &areas));
     assert!(days.iter().all(|record| record.events.is_empty()));
 }
 
@@ -360,7 +364,7 @@ fn golden_space_hash() {
         .collect();
     assert_eq!(
         hash,
-        "fc29bdf7ae9d8139e1bb50a14850180a475910de555ee2ea35ebfb50162cfe6d"
+        "7bc10e8b8f415ebf923879294394482ccafb6f57eb75932016258c74cdc38d05"
     );
 }
 
