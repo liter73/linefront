@@ -8,7 +8,7 @@
 
 **Стек:** прежний, новых зависимостей нет.
 
-**Спецификация:** разделы 3 и 4 и этап 3 раздела 15 исходной спецификации; [SIMULATION_RULES, разделы 6 и 8](../../SIMULATION_RULES.md#6-военное-состояние), [DATA_MODEL, раздел 6](../../DATA_MODEL.md#6-военная-организация), [MODULE_CONTRACTS](../../MODULE_CONTRACTS.md), [ROADMAP, этап 3](../../DEVELOPMENT_ROADMAP.md#этапы); решения D-003, D-007, D-013, D-016; исследования [штаба](../../research/2026-12-command-loop.md) и [источников о войсках](../../research/2026-12-forces-sources.md).
+**Спецификация:** разделы 3 и 4 и этап 3 раздела 15 исходной спецификации; [SIMULATION_RULES, разделы 6 и 8](../../SIMULATION_RULES.md#6-войска), [DATA_MODEL, раздел 6](../../DATA_MODEL.md#6-военная-организация), [MODULE_CONTRACTS](../../MODULE_CONTRACTS.md), [ROADMAP, этап 3](../../DEVELOPMENT_ROADMAP.md#этапы); решения D-003, D-007, D-013, D-016; исследования [штаба](../../research/2026-12-command-loop.md) и [источников о войсках](../../research/2026-12-forces-sources.md).
 
 ## Коротко
 

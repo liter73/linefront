@@ -65,12 +65,14 @@ pub struct Norms {
     pub repairers: Option<PersonClassId>,
 }
 
-/// Сколько людей и исправной техники сейчас есть.
+/// Сколько людей и техники сейчас есть.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Strength {
-    pub people: i64,
-    /// Машин каждого класса.
+    /// По видам людей.
+    pub people: Vec<i64>,
+    /// Исправных и неисправных машин, по классам.
     pub ready: Vec<i64>,
+    pub broken: Vec<i64>,
 }
 
 /// Расход за день, умноженный на `Norms::SCALE`. Столбцы идут в порядке `Norms::stocks`.
@@ -141,13 +143,14 @@ impl Norms {
     fn daily(&self, strength: &Strength, activity: Share, needs: &mut [i128]) {
         let one = i128::from(Share::SCALE);
         let activity = i128::from(activity.raw());
+        let people: i64 = strength.people.iter().sum();
         for (stock, need) in self.stocks.iter().zip(needs) {
             let uses = self.uses.iter().filter(|norm| norm.good == stock.good);
             let uses = uses.map(|norm| {
                 let rest = i128::from(norm.rest.raw()) * (one - activity);
                 let rate = rest + i128::from(norm.active.raw()) * activity;
                 let thousandths = match norm.by {
-                    Consumer::ThousandPeople => i128::from(strength.people),
+                    Consumer::ThousandPeople => i128::from(people),
                     Consumer::Equipment(id) => i128::from(strength.ready[id.index()]) * 1000,
                 };
                 rate * thousandths

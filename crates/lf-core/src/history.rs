@@ -1,5 +1,6 @@
 //! Что шаг симуляции отдаёт хранилищу. Хранилище не знает содержания разделов.
 
+use crate::condition::{Factor, Term};
 use crate::date::SimDate;
 use crate::journal::{Episode, Event, Subject};
 use crate::picture::Frame;
@@ -34,6 +35,16 @@ pub enum Metric {
     /// Кто контролирует объект: 2 и −2 — сторона «плюс» и «минус», 1 и −1 — объект спорный, а
     /// последним его держала сторона «плюс» или «минус».
     Control,
+    /// Способность подразделения, миллионные доли от полностью готового.
+    Ability,
+    /// Множитель способности, миллионные доли.
+    Factor(Factor),
+    /// На сколько множитель изменило за день одно слагаемое, миллионные доли.
+    Term(Term),
+    /// Участие подразделения в боевых действиях, миллионные доли.
+    Activity,
+    /// Главное дело подразделения: номер в `Focus::ALL`.
+    Focus,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]

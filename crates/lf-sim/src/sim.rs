@@ -1,6 +1,6 @@
 //! Дневной шаг: порядок фаз, действия игрока, хеш и разделы состояния.
 
-use crate::forces::Forces;
+use crate::forces::{Forces, ForcesError};
 use crate::scenario::{Scenario, ScenarioError};
 use crate::space::{Space, SpaceError};
 use crate::system::{DayCtx, System};
@@ -22,6 +22,8 @@ pub enum DayError {
     Book(#[from] BookError),
     #[error("линия фронта: {0}")]
     Space(#[from] SpaceError),
+    #[error("войска: {0}")]
+    Forces(#[from] ForcesError),
 }
 
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
@@ -225,6 +227,7 @@ impl Simulation {
         keys.extend(self.money.series());
         keys.extend(self.people.series());
         keys.extend(self.space.iter().flat_map(Space::series));
+        keys.extend(self.forces.iter().flat_map(Forces::series));
         keys
     }
 
@@ -235,6 +238,9 @@ impl Simulation {
         self.people.write_row(&mut row);
         if let Some(space) = &self.space {
             space.write_row(&mut row);
+        }
+        if let Some(forces) = &self.forces {
+            forces.write_row(&mut row);
         }
         row
     }
@@ -350,7 +356,8 @@ impl Simulation {
         self.settle(Phase::Open, date, &rng)?;
         if let Some(forces) = &mut self.forces {
             forces.discharge(&mut self.people.book)?;
-            forces.plan(date, &self.goods.book, &self.people.book);
+            let journal = &mut self.core.journal;
+            forces.plan(date, &self.goods.book, &self.people.book, journal);
         }
         self.settle(Phase::Logistics, date, &rng)?;
         if let Some(forces) = &mut self.forces {
@@ -359,7 +366,9 @@ impl Simulation {
         self.settle(Phase::Consumption, date, &rng)?;
         if let Some(forces) = &mut self.forces {
             forces.consume(date, &mut self.goods, &mut self.core.journal)?;
-            forces.wear(date, &mut self.goods.book, &self.people.book)?;
+            forces.live(&self.people);
+            forces.wear(&mut self.goods.book, &self.people.book)?;
+            forces.close_day(date, &self.goods.book, &self.people.book)?;
         }
         let frame = match &mut self.space {
             Some(space) => Some(space.advance(date, &mut self.core.journal)?),

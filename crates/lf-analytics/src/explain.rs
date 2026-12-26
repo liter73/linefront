@@ -1,6 +1,7 @@
 //! Ответ на вопрос «почему изменился остаток».
 
 use lf_core::book::{Asset, BookKind};
+use lf_core::condition::Factor;
 use lf_core::date::SimDate;
 use lf_core::history::{Metric, SeriesKey};
 use lf_core::id::{Id, SpeedId};
@@ -57,6 +58,8 @@ pub enum Node {
     Input(u32),
     /// Источник скорости линии фронта.
     Speed(SpeedId),
+    /// Условие, от которого способность подразделения зависит сильнее всего.
+    Factor(Factor),
     /// Так задано сценарием.
     Initial,
     /// Причина уже показана выше.
@@ -237,6 +240,7 @@ impl Tree<'_> {
             }
             CauseRef::Input(id) => return Ok(leaf(Node::Input(id.0))),
             CauseRef::Speed(id) => return Ok(leaf(Node::Speed(id))),
+            CauseRef::Factor(factor) => return Ok(leaf(Node::Factor(factor))),
             CauseRef::Initial => return Ok(leaf(Node::Initial)),
         };
         let causes = links

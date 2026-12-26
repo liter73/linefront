@@ -80,6 +80,38 @@ sergeant = 0.12
 contract = 0.2
 conscript = 1.0
 
+# Подготовка новичков, от 0 до 1.
+[forces.recruits]
+officer = 0.6
+sergeant = 0.5
+contract = 0.35
+conscript = 0.2
+
+# Как меняется состояние подразделения. Число дней означает, за сколько разрыв сокращается в e раз:
+# study_days — до лучшей подготовки, bond_days — до лучшей организованности, tire_days — до полной
+# усталости при полном участии, rest_days — до полного восстановления сил, supply_days — до того,
+# что подразделение получает сейчас. margin: во сколько раз новое главное дело должно быть
+# полезнее прежнего. commanders: кто управляет подразделением.
+[forces.state]
+commanders = "officer"
+study_days = 120
+peak_training = 0.9
+bond_days = 60
+peak_cohesion = 0.9
+tire_days = 50
+rest_days = 20
+supply_days = 14
+margin = 1.05
+
+# Насколько сильно каждое условие влияет на способность: степень множителя.
+[forces.ability]
+people = 1.0
+equipment = 0.5
+supply = 0.7
+training = 0.7
+cohesion = 0.7
+freshness = 0.5
+
 # people: счёт, на который уходят уволенные.
 [[forces.army]]
 state = "west"

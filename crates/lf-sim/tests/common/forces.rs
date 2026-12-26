@@ -8,6 +8,7 @@ use lf_core::id::{
 };
 use lf_core::num::{Amount, People, Qty, Share};
 use lf_military::org::{CommandKind, Establishment, Formation, OrgType, Status};
+use lf_military::state::StateRules;
 use lf_military::supply::{Consumer, Equipment, Stock, Use};
 use lf_sim::flow::{FlowDef, Per};
 use lf_sim::scenario::{Activity, Army, ForcesSetup, Opening, Scenario};
@@ -142,6 +143,19 @@ pub fn build(rules: &Rules, units: &[Unit]) -> Scenario {
     let mut forces = ForcesSetup {
         types: Default::default(),
         norms: Default::default(),
+        rules: StateRules {
+            commanders: Some(CLASSES[0]),
+            recruits: vec![0.6, 0.2],
+            study_days: 120.0,
+            peak_training: 0.9,
+            bond_days: 60.0,
+            peak_cohesion: 0.9,
+            tire_days: 50.0,
+            rest_days: 20.0,
+            supply_days: 14.0,
+            margin: 1.05,
+            powers: [1.0, 0.5, 0.7, 0.7, 0.7, 0.5],
+        },
         armies: [StateId(0), StateId(1)].map(army).to_vec(),
         organization: Default::default(),
         opening: Default::default(),
@@ -170,11 +184,17 @@ fn add(scenario: &mut Scenario, forces: &mut ForcesSetup, index: usize, unit: &U
     let key = format!("u{index}");
     let goods = scenario.goods.accounts.push(account(&key));
     let people = scenario.people.accounts.push(account(&key));
+    // Техники по штату столько, сколько есть вместе с неисправной.
+    let machines = unit.machines.iter().enumerate();
+    let machines = machines.map(|(class, [ready, broken])| (class, ready + broken));
+    let machines = machines.filter(|(_, count)| *count > 0);
     let establishment = forces.norms.establishments.push(Establishment {
         key: key.clone(),
         name: String::new(),
         people: CLASSES.into_iter().zip(unit.places).collect(),
-        equipment: Vec::new(),
+        equipment: machines
+            .map(|(class, count)| (EquipmentId::from_index(class), count))
+            .collect(),
     });
     let senior = (unit.supplier < index).then(|| FormationId::from_index(unit.supplier));
     let state = match senior {

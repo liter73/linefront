@@ -201,6 +201,13 @@ impl<A: Asset> System<A> {
         self.index.inflows.contains_key(&holding)
     }
 
+    /// Сколько потоки принесли на счёт за последний день.
+    pub fn received(&self, account: A::Account, asset: A) -> i64 {
+        let ids = self.index.inflows.get(&(account, asset));
+        let ids = ids.into_iter().flatten();
+        ids.map(|id| self.done[id.index()]).sum()
+    }
+
     /// Двоичный вид состояния. Одинаковые состояния дают одинаковые байты.
     pub fn encode(&self) -> Vec<u8> {
         let error = "состояние всегда можно записать";

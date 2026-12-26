@@ -65,8 +65,9 @@ fn norms() -> Norms {
 
 fn strength(people: i64, tanks: i64) -> Strength {
     Strength {
-        people,
+        people: vec![people],
         ready: vec![tanks],
+        broken: vec![0],
     }
 }
 

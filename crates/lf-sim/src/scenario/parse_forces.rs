@@ -13,6 +13,7 @@
 use super::forces::{Activity, Army, ForcesSetup, Opening};
 use super::{AssetInfo, BookSetup};
 use lf_core::book::{Account, AccountKind};
+use lf_core::condition::{Factor, Focus};
 use lf_core::date::SimDate;
 use lf_core::id::{
     EquipmentId, EstablishmentId, FormationId, GoodId, Id, OrgTypeId, PersonClassId, StateId, Table,
@@ -21,6 +22,7 @@ use lf_core::num::{Amount, NumError, People, Qty, Share, allocate};
 use lf_military::org::{
     CommandKind, Establishment, Formation, Headquarters, OrderKind, OrgType, Organization, Status,
 };
+use lf_military::state::{FormationState, StateRules};
 use lf_military::supply::{Consumer, Equipment, Norms, Stock, Strength, Use};
 use lf_world::table::{Loader, MAIN, Row, Sheet, TableError, file_error, keys, lookup};
 use lf_world::{Role, World};
@@ -42,6 +44,10 @@ pub(super) struct ForcesEntry {
     #[serde(default)]
     leave: BTreeMap<String, f64>,
     #[serde(default)]
+    recruits: BTreeMap<String, f64>,
+    state: StateEntry,
+    ability: AbilityEntry,
+    #[serde(default)]
     army: Vec<ArmyEntry>,
     #[serde(default)]
     org_type: Vec<OrgTypeEntry>,
@@ -49,6 +55,33 @@ pub(super) struct ForcesEntry {
     equipment: Vec<EquipmentEntry>,
     #[serde(default)]
     stock: Vec<StockEntry>,
+}
+
+/// Как меняется состояние подразделения, см. `StateRules`.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StateEntry {
+    commanders: Option<String>,
+    study_days: f64,
+    peak_training: f64,
+    bond_days: f64,
+    peak_cohesion: f64,
+    tire_days: f64,
+    rest_days: f64,
+    supply_days: f64,
+    margin: f64,
+}
+
+/// Степени множителей способности.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AbilityEntry {
+    people: f64,
+    equipment: f64,
+    supply: f64,
+    training: f64,
+    cohesion: f64,
+    freshness: f64,
 }
 
 #[derive(Deserialize)]
@@ -138,6 +171,8 @@ pub(super) fn read(
     let machines = keys(&norms.equipment, |class| &class.key);
     norms.uses = uses(files, &known, &machines, &norms.stocks)?;
     norms.establishments = establishments(files, &people.assets, &norms.equipment)?;
+    let recruits = recruits(&entry.recruits, &people.assets, &norms.establishments)?;
+    let rules = rules(entry.state, &entry.ability, recruits, &classes)?;
 
     let mut reader = Reader {
         types,
@@ -160,6 +195,7 @@ pub(super) fn read(
         activity: activity(files, &formations)?,
         types: reader.types,
         norms: reader.norms,
+        rules,
         armies: reader.armies,
         organization: reader.organization,
         opening: reader.opening,
@@ -286,6 +322,62 @@ fn equipment(
         })
     };
     entries.into_iter().map(read).collect()
+}
+
+/// Подготовка новичков по видам людей. Она нужна каждой категории, которая есть в штатах.
+fn recruits(
+    entries: &BTreeMap<String, f64>,
+    classes: &Table<PersonClassId, AssetInfo>,
+    staff: &Table<EstablishmentId, Establishment>,
+) -> Result<Vec<f64>, TableError> {
+    let known = keys(classes, |class| &class.key);
+    for key in entries.keys() {
+        lookup("вид людей", key, &known).map_err(fail)?;
+    }
+    let value = |(id, class): (PersonClassId, &AssetInfo)| {
+        let mut places = staff.iter().flat_map(|(_, staff)| &staff.people);
+        let serves = places.any(|(class, _)| *class == id);
+        let key = &class.key;
+        match entries.get(key) {
+            Some(value) => Ok(*value),
+            None if serves => Err(fail(format!(
+                "в [forces.recruits] нет подготовки новичков «{key}»"
+            ))),
+            None => Ok(0.0),
+        }
+    };
+    classes.iter().map(value).collect()
+}
+
+fn rules(
+    entry: StateEntry,
+    ability: &AbilityEntry,
+    recruits: Vec<f64>,
+    classes: &BTreeMap<String, PersonClassId>,
+) -> Result<StateRules, TableError> {
+    let class = |key: String| lookup("вид людей", &key, classes).map_err(fail);
+    let rules = StateRules {
+        commanders: entry.commanders.map(class).transpose()?,
+        recruits,
+        study_days: entry.study_days,
+        peak_training: entry.peak_training,
+        bond_days: entry.bond_days,
+        peak_cohesion: entry.peak_cohesion,
+        tire_days: entry.tire_days,
+        rest_days: entry.rest_days,
+        supply_days: entry.supply_days,
+        margin: entry.margin,
+        powers: Factor::ALL.map(|factor| match factor {
+            Factor::People => ability.people,
+            Factor::Equipment => ability.equipment,
+            Factor::Supply => ability.supply,
+            Factor::Training => ability.training,
+            Factor::Cohesion => ability.cohesion,
+            Factor::Freshness => ability.freshness,
+        }),
+    };
+    rules.validate(classes.len()).map_err(fail)?;
+    Ok(rules)
 }
 
 fn uses(
@@ -522,31 +614,37 @@ impl Reader<'_> {
         };
         let places: Vec<i64> = staff.people.iter().map(|(_, count)| *count).collect();
         let total = part(places.iter().sum(), people)?;
+        let mut strength = Strength {
+            people: vec![0; self.people.assets.len()],
+            ready: vec![0; self.norms.equipment.len()],
+            broken: vec![0; self.norms.equipment.len()],
+        };
+        // Пока главное дело не выбрано, подразделение учится, и ремонт идёт медленнее обычного.
+        let pace = FormationState::new(0, 0, 0.0, 0.0).effort(Focus::Repair);
         for ((class, _), count) in staff.people.iter().zip(allocate(total, &places)?) {
+            strength.people[class.index()] = count;
             self.people
                 .opening
                 .push((formation.people, *class, People::from_raw(count)));
         }
-        let mut ready = vec![0; self.norms.equipment.len()];
         for (id, count) in &staff.equipment {
             let class = &self.norms.equipment[*id];
             let count = part(*count, equipment)?;
             // Мир начинается с обычной для мирного времени доли машин в ремонте.
-            let busy = i128::from(class.wear_rest.raw()) * i128::from(class.repair_days);
-            let all = busy + i128::from(Share::SCALE);
+            let days = i64::from(class.repair_days) * FormationState::PACE;
+            let busy = i128::from(class.wear_rest.raw()) * i128::from(days);
+            let all = busy + i128::from(Share::SCALE * pace);
             let broken = (i128::from(count) * busy + all / 2) / all;
             let broken = i64::try_from(broken).map_err(|_| NumError::Overflow)?;
-            ready[id.index()] = count - broken;
+            strength.ready[id.index()] = count - broken;
+            strength.broken[id.index()] = broken;
             for (good, count) in [(class.ready, count - broken), (class.broken, broken)] {
                 self.goods
                     .opening
                     .push((formation.goods, good, Qty::whole(count)?));
             }
         }
-        self.strengths.push(Strength {
-            people: total,
-            ready,
-        });
+        self.strengths.push(strength);
         Ok(())
     }
 
@@ -621,7 +719,7 @@ impl Reader<'_> {
             let strength = &mut self.strengths[holder.index()];
             let added = match item {
                 Item::People(class) => {
-                    strength.people += count;
+                    strength.people[class.index()] += count;
                     let amount = People::from_raw(count);
                     add(&mut self.people.opening, formation.people, class, amount)
                 }

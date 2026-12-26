@@ -284,6 +284,22 @@ fn mistakes_name_the_line() {
             ),
             ["forces_links.csv, строка 3", "замкнётся в круг"],
         ),
+        (
+            broken("scenario.toml", "conscript = 0.2\n", ""),
+            ["scenario.toml", "нет подготовки новичков «conscript»"],
+        ),
+        (
+            broken("scenario.toml", "tire_days = 50", "tire_days = 1"),
+            ["scenario.toml", "tire_days = 1: нужно от 2 до 10 000 дней"],
+        ),
+        (
+            broken(
+                "scenario.toml",
+                "commanders = \"officer\"",
+                "commanders = \"officers\"",
+            ),
+            ["scenario.toml", "возможно, «officer»"],
+        ),
     ];
     for (error, parts) in cases {
         for part in parts {
@@ -306,6 +322,8 @@ fn a_broken_section_is_refused() {
     let errors = [
         change(|forces| forces.norms.uses[0].good.0 = 99),
         change(|forces| forces.armies.clear()),
+        change(|forces| forces.rules.tire_days = f64::NAN),
+        change(|forces| forces.rules.recruits.clear()),
         change(|forces| {
             forces.opening = forces.opening.rows()[1..].iter().cloned().collect();
         }),

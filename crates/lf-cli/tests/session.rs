@@ -162,6 +162,7 @@ fn first_branch(mut causes: &[CauseNode]) -> Vec<&'static str> {
                 _ => "другое",
             },
             Node::Speed(_) => "давление",
+            Node::Factor(_) => "условие",
             Node::Input(_) => "игрок",
             Node::Initial => "сценарий",
             Node::Repeated => "повтор",

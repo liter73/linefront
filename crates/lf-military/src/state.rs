@@ -1,0 +1,377 @@
+//! Состояние подразделения и способность, которая из него складывается.
+//!
+//! Формулы, границы и причины каждой величины описаны в docs/SIMULATION_RULES.md, раздел 6.
+
+use crate::org::Establishment;
+use crate::supply::{Norms, Strength};
+use lf_core::condition::{Factor, Focus, Term};
+use lf_core::id::{Id, PersonClassId};
+use lf_core::num::Amount;
+use serde::{Deserialize, Serialize};
+
+/// Наименьшее значение множителя в произведении: логарифма нуля нет.
+const FLOOR: f64 = 1e-12;
+/// Темп главного дела и двух остальных. Вместе они дают столько же, сколько три обычных.
+const MAIN: i64 = 6;
+const SIDE: i64 = 3;
+
+/// Числа модели. Приходят из сценария.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct StateRules {
+    /// Кто управляет подразделением.
+    pub commanders: Option<PersonClassId>,
+    /// Подготовка новичков, по видам людей.
+    pub recruits: Vec<f64>,
+    /// За сколько дней учёбы разрыв до лучшей подготовки сокращается в e раз.
+    pub study_days: f64,
+    pub peak_training: f64,
+    /// То же для организованности.
+    pub bond_days: f64,
+    pub peak_cohesion: f64,
+    /// За сколько дней полного участия запас сил уменьшается в e раз.
+    pub tire_days: f64,
+    /// За сколько дней отдыха усталость уменьшается в e раз.
+    pub rest_days: f64,
+    /// За сколько дней обеспеченность догоняет то, что подразделение получает.
+    pub supply_days: f64,
+    /// Новое дело выбирают, если оно даёт хотя бы во столько раз больше прежнего.
+    pub margin: f64,
+    /// Степень каждого множителя, в порядке `Factor::ALL`.
+    pub powers: [f64; 6],
+}
+
+/// То, чего не видно в книгах.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FormationState {
+    /// По видам людей.
+    pub training: Vec<f64>,
+    pub cohesion: f64,
+    pub load: f64,
+    /// Какую часть нужного подразделение получало в последнее время, по товарам из
+    /// `Norms::stocks`.
+    pub supply: Vec<f64>,
+    pub focus: Focus,
+}
+
+/// Пополнение за день.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Arrival {
+    pub count: i64,
+    pub training: f64,
+}
+
+/// Что случилось с подразделением за день.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Day {
+    pub activity: f64,
+    /// По видам людей.
+    pub arrived: Vec<Arrival>,
+    /// Сколько израсходовано и сколько было нужно, по товарам.
+    pub fed: Vec<(i64, i64)>,
+}
+
+/// Слагаемые изменения за день.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Change {
+    pub training_people: f64,
+    pub training_study: f64,
+    pub cohesion_people: f64,
+    pub cohesion_bond: f64,
+    pub strain: f64,
+    pub rest: f64,
+}
+
+impl Change {
+    pub fn get(&self, term: Term) -> f64 {
+        match term {
+            Term::TrainingPeople => self.training_people,
+            Term::TrainingStudy => self.training_study,
+            Term::CohesionPeople => self.cohesion_people,
+            Term::CohesionBond => self.cohesion_bond,
+            Term::Strain => self.strain,
+            Term::Rest => self.rest,
+        }
+    }
+}
+
+/// Способность: доля от полностью готового подразделения с таким же штатом.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Ability {
+    pub value: f64,
+    /// Множители в порядке `Factor::ALL`.
+    pub factors: [f64; 6],
+}
+
+impl std::ops::Index<Factor> for Ability {
+    type Output = f64;
+
+    fn index(&self, factor: Factor) -> &f64 {
+        &self.factors[factor as usize]
+    }
+}
+
+/// Административная эффективность: доля командиров на местах, делённая на перегрузку штаба.
+pub fn administration(commanders: i64, places: i64, overload: f64) -> f64 {
+    let share = if places > 0 {
+        commanders.min(places) as f64 / places as f64
+    } else {
+        1.0
+    };
+    share / (1.0 + overload)
+}
+
+/// Средняя подготовка тех, кто занимает места по штату.
+fn mean_training(staff: &Establishment, people: &[i64], training: &[f64]) -> f64 {
+    let (mut sum, mut count) = (0.0, 0);
+    for (class, places) in &staff.people {
+        let present = people[class.index()].min(*places);
+        sum += training[class.index()] * present as f64;
+        count += present;
+    }
+    if count > 0 { sum / count as f64 } else { 0.0 }
+}
+
+impl FormationState {
+    pub fn new(classes: usize, goods: usize, training: f64, cohesion: f64) -> Self {
+        Self {
+            training: vec![training; classes],
+            cohesion,
+            load: 0.0,
+            supply: vec![1.0; goods],
+            focus: Focus::default(),
+        }
+    }
+
+    /// Обеспеченность равна худшей по товарам: патроны не заменяют хлеба.
+    pub fn supplied(&self) -> f64 {
+        self.supply.iter().copied().fold(1.0, f64::min)
+    }
+
+    /// Обычный темп любого дела.
+    pub const PACE: i64 = 4;
+
+    /// Темп дела при нынешнем выборе. Его сравнивают с `PACE`.
+    pub fn effort(&self, task: Focus) -> i64 {
+        if self.focus == task { MAIN } else { SIDE }
+    }
+
+    fn pace(&self, task: Focus) -> f64 {
+        self.effort(task) as f64 / Self::PACE as f64
+    }
+
+    /// Проживает день. `strength` — люди на конец дня, `training` — вчерашняя средняя подготовка.
+    pub fn step(
+        &mut self,
+        rules: &StateRules,
+        staff: &Establishment,
+        strength: &Strength,
+        day: &Day,
+        training: f64,
+    ) -> Change {
+        let supplied = self.supplied();
+        let idle = 1.0 - day.activity;
+        let mut change = Change::default();
+
+        let people = &strength.people;
+        let trained = |values: &[f64]| mean_training(staff, people, values);
+        for ((value, count), new) in self.training.iter_mut().zip(people).zip(&day.arrived) {
+            if new.count > 0 {
+                let share = new.count as f64 / *count as f64;
+                *value += (new.training - *value) * share;
+            }
+        }
+        let mixed = trained(&self.training);
+        change.training_people = mixed - training;
+        let pace = supplied * idle * self.pace(Focus::Study) / rules.study_days;
+        for value in &mut self.training {
+            *value += (rules.peak_training - *value).max(0.0) * pace;
+        }
+        change.training_study = trained(&self.training) - mixed;
+
+        let (mut stayed, mut present) = (0, 0);
+        for (class, places) in &staff.people {
+            let count = people[class.index()];
+            stayed += (count - day.arrived[class.index()].count).min(*places);
+            present += count.min(*places);
+        }
+        if present > stayed {
+            change.cohesion_people = self.cohesion * (stayed as f64 / present as f64 - 1.0);
+            self.cohesion += change.cohesion_people;
+        }
+        let gap = (rules.peak_cohesion - self.cohesion).max(0.0);
+        change.cohesion_bond = gap * supplied * (1.0 - self.load) / rules.bond_days;
+        self.cohesion += change.cohesion_bond;
+
+        let strain = day.activity * (1.0 - self.load) / rules.tire_days;
+        let rest = supplied * idle * self.load * self.pace(Focus::Rest) / rules.rest_days;
+        change.strain = -strain;
+        change.rest = rest;
+        self.load += strain - rest;
+
+        for (value, (used, need)) in self.supply.iter_mut().zip(&day.fed) {
+            let met = if *need > 0 {
+                *used as f64 / *need as f64
+            } else {
+                1.0
+            };
+            *value += (met - *value) / rules.supply_days;
+        }
+        change
+    }
+}
+
+impl StateRules {
+    /// Проверяет, что величины останутся в своих границах.
+    pub fn validate(&self, classes: usize) -> Result<(), String> {
+        let days = [
+            ("study_days", self.study_days),
+            ("bond_days", self.bond_days),
+            ("tire_days", self.tire_days),
+            ("rest_days", self.rest_days),
+            ("supply_days", self.supply_days),
+        ];
+        for (name, value) in days {
+            if !(2.0..=10_000.0).contains(&value) {
+                return Err(format!("{name} = {value}: нужно от 2 до 10 000 дней"));
+            }
+        }
+        let peaks = [
+            ("peak_training", self.peak_training),
+            ("peak_cohesion", self.peak_cohesion),
+        ];
+        let recruits = self.recruits.iter().map(|value| ("recruits", *value));
+        for (name, value) in peaks.into_iter().chain(recruits) {
+            if !(0.0..=1.0).contains(&value) {
+                return Err(format!("{name} = {value}: нужно число от 0 до 1"));
+            }
+        }
+        if !(1.0..=10.0).contains(&self.margin) {
+            return Err(format!("margin = {}: нужно от 1 до 10", self.margin));
+        }
+        if let Some(power) = self
+            .powers
+            .iter()
+            .find(|power| !(0.0..=10.0).contains(*power))
+        {
+            return Err(format!("степень {power}: нужно от 0 до 10"));
+        }
+        let known = self.commanders.is_none_or(|class| class.index() < classes);
+        if !known || self.recruits.len() != classes {
+            return Err("числа модели относятся к другим видам людей".to_owned());
+        }
+        Ok(())
+    }
+
+    /// Множитель в своей степени.
+    fn powered(&self, factor: Factor, value: f64) -> f64 {
+        libm::pow(value, self.powers[factor as usize]).max(FLOOR)
+    }
+
+    /// Способность по множителям в порядке `Factor::ALL`.
+    pub fn value(&self, factors: &[f64; 6]) -> f64 {
+        let parts = Factor::ALL.map(|factor| self.powered(factor, factors[factor as usize]));
+        parts.into_iter().product()
+    }
+
+    pub fn ability(
+        &self,
+        norms: &Norms,
+        staff: &Establishment,
+        strength: &Strength,
+        state: &FormationState,
+    ) -> Ability {
+        let (mut present, mut places) = (0, 0);
+        for (class, count) in &staff.people {
+            present += strength.people[class.index()].min(*count);
+            places += count;
+        }
+        let manning = if places > 0 {
+            present as f64 / places as f64
+        } else {
+            1.0
+        };
+        let factors = [
+            manning,
+            equipped(norms, staff, &strength.ready),
+            state.supplied(),
+            mean_training(staff, &strength.people, &state.training),
+            state.cohesion,
+            1.0 - state.load,
+        ];
+        Ability {
+            value: self.value(&factors),
+            factors,
+        }
+    }
+
+    /// Что сильнее всего ограничивает способность.
+    pub fn limit(&self, ability: &Ability) -> Factor {
+        let part = |factor: &Factor| self.powered(*factor, ability[*factor]);
+        let weakest = Factor::ALL
+            .into_iter()
+            .min_by(|a, b| part(a).total_cmp(&part(b)));
+        weakest.expect("множителей шесть")
+    }
+
+    /// Какую часть изменения способности дал каждый множитель. Сумма равна изменению.
+    ///
+    /// Произведение раскладывается через логарифмы: вклад множителя равен его логарифмическому
+    /// приросту, умноженному на логарифмическое среднее способностей. Порядок множителей на
+    /// ответ не влияет.
+    pub fn contributions(&self, before: &[f64; 6], after: &[f64; 6]) -> [f64; 6] {
+        let (from, to) = (self.value(before), self.value(after));
+        let mean = if (to - from).abs() <= 1e-9 * to.max(from) {
+            (to + from) / 2.0
+        } else {
+            (to - from) / libm::log(to / from)
+        };
+        Factor::ALL.map(|factor| {
+            let part = |values: &[f64; 6]| self.powered(factor, values[factor as usize]);
+            mean * libm::log(part(after) / part(before))
+        })
+    }
+
+    /// Чем заняться дальше: делом, которое сильнее всего поднимет способность, если довести его
+    /// до конца. Нет, если прежнее дело почти не хуже.
+    pub fn choose(
+        &self,
+        norms: &Norms,
+        staff: &Establishment,
+        strength: &Strength,
+        state: &FormationState,
+    ) -> Option<(Focus, Factor, f64)> {
+        let ability = self.ability(norms, staff, strength, state);
+        let goal = |focus: Focus| match focus {
+            Focus::Study => {
+                let peak = self.peak_training.max(ability[Factor::Training]);
+                (Factor::Training, peak)
+            }
+            Focus::Repair => {
+                let fixed = strength.ready.iter().zip(&strength.broken);
+                let fixed: Vec<i64> = fixed.map(|(ready, broken)| ready + broken).collect();
+                (Factor::Equipment, equipped(norms, staff, &fixed))
+            }
+            Focus::Rest => (Factor::Freshness, 1.0),
+        };
+        let gain = |focus: Focus| {
+            let (factor, value) = goal(focus);
+            self.powered(factor, value) / self.powered(factor, ability[factor])
+        };
+        let best = Focus::ALL
+            .into_iter()
+            .max_by(|a, b| gain(*a).total_cmp(&gain(*b)).then(b.cmp(a)))?;
+        let better = best != state.focus && gain(best) >= gain(state.focus) * self.margin;
+        better.then(|| (best, goal(best).0, gain(best) - 1.0))
+    }
+}
+
+/// Доля исправной штатной техники с учётом важности классов.
+fn equipped(norms: &Norms, staff: &Establishment, ready: &[i64]) -> f64 {
+    let (mut sum, mut whole) = (0.0, 0.0);
+    for (class, places) in &staff.equipment {
+        let weight = norms.equipment[*class].weight.raw() as f64;
+        sum += weight * ready[class.index()].min(*places) as f64 / *places as f64;
+        whole += weight;
+    }
+    if whole > 0.0 { sum / whole } else { 1.0 }
+}

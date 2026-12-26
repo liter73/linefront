@@ -9,6 +9,6 @@ mod sim;
 mod space;
 mod system;
 
-pub use forces::Forces;
+pub use forces::{Forces, ForcesError};
 pub use sim::{DayError, InputAction, PlayerInput, SECTIONS, SimError, Simulation};
 pub use space::{Coverage, Space, SpaceError};

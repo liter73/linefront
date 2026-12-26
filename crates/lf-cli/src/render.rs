@@ -3,8 +3,9 @@
 use lf_analytics::front::{self, FrontChange, FrontView, Holding};
 use lf_analytics::{CauseNode, Explanation, Node};
 use lf_core::book::{Asset, BookKind};
+use lf_core::condition::{Factor, Focus};
 use lf_core::geo::Side;
-use lf_core::id::{Id, SpeedId};
+use lf_core::id::{FormationId, Id, SpeedId};
 use lf_core::journal::{Episode, EpisodeKind, Event, EventKind, FlowRef, HoldingRef, Subject};
 use lf_core::num::{Amount, format_scaled};
 use lf_sim::flow::Per;
@@ -144,6 +145,10 @@ fn write_cause(
             |input| input_text(scenario, input),
         ),
         Node::Speed(id) => speed_text(scenario, *id),
+        Node::Factor(factor) => {
+            let name = factor_name(*factor);
+            format!("от этого готовность зависит сильнее всего: {name}")
+        }
         // У нехватки без событий виновник неизвестен: например, расход мог вырасти вместе с
         // числом жителей. Известно только то, что поступления не хватило.
         Node::Initial if matches!(effect, Some(Node::Episode(_))) => {
@@ -187,9 +192,22 @@ pub fn episode_text(scenario: &Scenario, episode: &Episode) -> String {
     format!("{what} ({period}), за всё время не хватило {missing} {unit}")
 }
 
+/// Условие, из которых складывается способность подразделения.
+fn factor_name(factor: Factor) -> &'static str {
+    match factor {
+        Factor::People => "люди",
+        Factor::Equipment => "исправная техника",
+        Factor::Supply => "снабжение",
+        Factor::Training => "подготовка",
+        Factor::Cohesion => "организованность",
+        Factor::Freshness => "запас сил",
+    }
+}
+
 fn event_text(scenario: &Scenario, event: &Event) -> String {
     let flow = match event.subject {
         Subject::Flow(flow) => flow,
+        Subject::Formation(id) => return formation_event_text(scenario, event, id),
         subject => return place_event_text(scenario, event, subject),
     };
     let text = flow_text(scenario, flow);
@@ -208,6 +226,24 @@ fn event_text(scenario: &Scenario, event: &Event) -> String {
             text.per
         ),
         _ => format!("{date}: событие потока «{name}»"),
+    }
+}
+
+fn formation_event_text(scenario: &Scenario, event: &Event, id: FormationId) -> String {
+    let forces = scenario.forces.as_ref();
+    let unit = forces.and_then(|forces| forces.organization.formations().get(id));
+    let name = unit.map_or("", |unit| &unit.name);
+    let date = event.date;
+    match event.kind {
+        EventKind::FocusChanged { to } => {
+            let task = match to {
+                Focus::Study => "учёбой",
+                Focus::Repair => "ремонтом техники",
+                Focus::Rest => "отдыхом",
+            };
+            format!("{date}: «{name}» занимается прежде всего {task}")
+        }
+        _ => format!("{date}: событие подразделения «{name}»"),
     }
 }
 

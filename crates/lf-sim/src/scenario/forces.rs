@@ -9,15 +9,17 @@ use lf_core::id::{
 };
 use lf_core::num::Share;
 use lf_military::org::{OrgType, Organization};
+use lf_military::state::StateRules;
 use lf_military::supply::{Consumer, Norms};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
 /// Войска на начало мира. Люди, техника и запасы лежат в начальных остатках книг.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ForcesSetup {
     pub types: Table<OrgTypeId, OrgType>,
     pub norms: Norms,
+    pub rules: StateRules,
     pub armies: Vec<Army>,
     pub organization: Organization,
     pub opening: Table<FormationId, Opening>,
@@ -54,6 +56,7 @@ impl ForcesSetup {
         let Self {
             types,
             norms,
+            rules,
             armies,
             organization,
             opening,
@@ -93,6 +96,7 @@ impl ForcesSetup {
         )?;
         let leave = norms.leave.iter().map(|(id, _)| *id);
         check(leave.chain(norms.repairers).all(class), "норма увольнения")?;
+        rules.validate(scenario.people.assets.len())?;
 
         let states = scenario.world.iter().map(|world| world.states.len()).sum();
         let accounts = &scenario.people.accounts;
