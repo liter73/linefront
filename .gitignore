@@ -1,6 +1,8 @@
 target/
 node_modules/
 dist/
+__pycache__/
+.venv/
 *.linefront
 .DS_Store
 !crates/*/tests/data/*.linefront
