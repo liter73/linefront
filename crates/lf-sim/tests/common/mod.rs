@@ -1,6 +1,8 @@
 //! Сборка малых сценариев для тестов.
 #![allow(dead_code)]
 
+pub mod forces;
+
 use lf_core::book::{Account, AccountKind, PostingKind};
 use lf_core::date::SimDate;
 use lf_core::id::{FlowId, GoodId, Id, PeopleAccountId, PersonClassId, StockAccountId};

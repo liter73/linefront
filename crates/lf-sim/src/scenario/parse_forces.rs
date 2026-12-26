@@ -122,6 +122,13 @@ pub(super) fn read(
     }
     let known = keys(&goods.assets, |good| &good.key);
     for entry in entry.stock {
+        // Пополнение приходит на следующий день, поэтому выдать больше, чем лежит, склад не может.
+        if entry.days < 1 || entry.depot_days < 2 {
+            let good = &entry.good;
+            return Err(fail(format!(
+                "запас «{good}»: нужны days не меньше 1 и depot_days не меньше 2"
+            )));
+        }
         norms.stocks.push(Stock {
             good: lookup("товар", &entry.good, &known).map_err(fail)?,
             days: entry.days,
@@ -165,7 +172,7 @@ fn fail(message: impl Into<String>) -> TableError {
 
 /// Доля из главного файла.
 fn share(value: f64, field: &str) -> Result<Share, TableError> {
-    let one = Share::ONE.raw() as f64;
+    let one = Share::SCALE as f64;
     let raw = (value * one).round();
     if !(0.0..=1.0).contains(&value) {
         return Err(fail(format!("{field} = {value}: нужно число от 0 до 1")));
@@ -509,7 +516,7 @@ impl Reader<'_> {
     ) -> Result<(), NumError> {
         let staff = &self.norms.establishments[formation.establishment];
         let part = |count: i64, share: Share| {
-            let one = i128::from(Share::ONE.raw());
+            let one = i128::from(Share::SCALE);
             let scaled = i128::from(count) * i128::from(share.raw());
             i64::try_from((scaled + one / 2) / one).map_err(|_| NumError::Overflow)
         };
@@ -526,7 +533,7 @@ impl Reader<'_> {
             let count = part(*count, equipment)?;
             // Мир начинается с обычной для мирного времени доли машин в ремонте.
             let busy = i128::from(class.wear_rest.raw()) * i128::from(class.repair_days);
-            let all = busy + i128::from(Share::ONE.raw());
+            let all = busy + i128::from(Share::SCALE);
             let broken = (i128::from(count) * busy + all / 2) / all;
             let broken = i64::try_from(broken).map_err(|_| NumError::Overflow)?;
             ready[id.index()] = count - broken;
@@ -620,10 +627,13 @@ impl Reader<'_> {
                 }
                 Item::Equipment(id) => {
                     strength.ready[id.index()] += count;
-                    let good = self.norms.equipment[id].ready;
-                    Qty::whole(count).and_then(|amount| {
-                        add(&mut self.goods.opening, formation.goods, good, amount)
-                    })
+                    let class = &self.norms.equipment[id];
+                    let opening = &mut self.goods.opening;
+                    // У каждой исправной машины есть место среди неисправных: там она окажется
+                    // после поломки.
+                    add(opening, formation.goods, class.broken, Qty::ZERO)
+                        .and_then(|()| Qty::whole(count))
+                        .and_then(|amount| add(opening, formation.goods, class.ready, amount))
                 }
             };
             added.map_err(|error| row.error(error.to_string()))?;
@@ -634,12 +644,15 @@ impl Reader<'_> {
     /// Мир начинается с полными запасами.
     fn stocks(&mut self) {
         let structure = self.organization.structure(self.start);
-        let targets = self.norms.targets(&structure, &self.strengths);
-        for ((_, formation), row) in self.organization.formations().iter().zip(targets) {
-            for (stock, amount) in self.norms.stocks.iter().zip(row) {
+        let full = |_| Share::ONE;
+        let full = self.norms.demand(&structure, &self.strengths, full);
+        let targets = self.norms.targets(&full, self.strengths.len());
+        for (id, formation) in self.organization.formations().iter() {
+            for (stock, target) in self.norms.stocks.iter().zip(&targets[id]) {
+                let amount = Qty::from_raw(target.total());
                 self.goods
                     .opening
-                    .push((formation.goods, stock.good, Qty::from_raw(amount)));
+                    .push((formation.goods, stock.good, amount));
             }
         }
     }

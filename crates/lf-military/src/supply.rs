@@ -1,7 +1,9 @@
 //! Потребности войск: сколько тратят люди и техника за день и сколько запаса держать.
 
 use crate::org::{Establishment, Structure};
-use lf_core::id::{EquipmentId, EstablishmentId, GoodId, Id, PersonClassId, Table};
+use lf_core::id::{
+    EquipmentId, EstablishmentId, FormationId, GoodId, Id, PersonClassId, Rows, Table,
+};
 use lf_core::num::{Amount, Qty, Share};
 use serde::{Deserialize, Serialize};
 
@@ -71,17 +73,77 @@ pub struct Strength {
     pub ready: Vec<i64>,
 }
 
+/// Расход за день, умноженный на `Norms::SCALE`. Столбцы идут в порядке `Norms::stocks`.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Demand {
+    pub own: Rows<FormationId, i128>,
+    /// Расход всех, кого подразделение снабжает прямо или через другие штабы.
+    pub below: Rows<FormationId, i128>,
+}
+
+impl Demand {
+    /// Нужно самому подразделению и всем, кого оно снабжает, в наименьших долях товара.
+    pub fn total(&self, id: FormationId, good: usize) -> i64 {
+        whole(self.own[id][good] + self.below[id][good])
+    }
+}
+
+/// Сколько товара держать, в наименьших долях.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Target {
+    /// Собственный запас. Подчинённым он не выдаётся.
+    pub own: i64,
+    /// Запас для всех, кого подразделение снабжает.
+    pub depot: i64,
+}
+
+impl Target {
+    pub fn total(self) -> i64 {
+        self.own.saturating_add(self.depot)
+    }
+}
+
+/// Число долей товара с округлением вверх.
+fn whole(scaled: i128) -> i64 {
+    let scale = i128::from(Norms::SCALE);
+    i64::try_from((scaled + scale - 1) / scale).unwrap_or(i64::MAX)
+}
+
 impl Norms {
-    /// Во сколько раз числа `daily` больше наименьшей доли товара.
+    /// Во сколько раз числа `Demand` больше наименьшей доли товара: дробь нельзя потерять.
     pub const SCALE: i64 = 1_000_000_000;
 
-    /// Расход за день по товарам из `stocks`, умноженный на `SCALE`: дробь нельзя потерять.
-    pub fn daily(&self, strength: &Strength, activity: Share) -> Vec<i128> {
-        let one = i128::from(Share::ONE.raw());
+    /// Расход всех подразделений за день при заданном участии каждого.
+    pub fn demand(
+        &self,
+        structure: &Structure,
+        strengths: &[Strength],
+        activity: impl Fn(FormationId) -> Share,
+    ) -> Demand {
+        let width = self.stocks.len();
+        let mut own = Rows::new(strengths.len(), width);
+        for (index, strength) in strengths.iter().enumerate() {
+            let id = FormationId::from_index(index);
+            self.daily(strength, activity(id), &mut own[id]);
+        }
+        let mut below: Rows<FormationId, i128> = Rows::new(strengths.len(), width);
+        for id in structure.supply_chain().into_iter().rev() {
+            if let Some(supplier) = structure.supplier(id) {
+                for good in 0..width {
+                    let need = own[id][good] + below[id][good];
+                    below[supplier][good] += need;
+                }
+            }
+        }
+        Demand { own, below }
+    }
+
+    fn daily(&self, strength: &Strength, activity: Share, needs: &mut [i128]) {
+        let one = i128::from(Share::SCALE);
         let activity = i128::from(activity.raw());
-        let need = |stock: &Stock| {
+        for (stock, need) in self.stocks.iter().zip(needs) {
             let uses = self.uses.iter().filter(|norm| norm.good == stock.good);
-            uses.map(|norm| {
+            let uses = uses.map(|norm| {
                 let rest = i128::from(norm.rest.raw()) * (one - activity);
                 let rate = rest + i128::from(norm.active.raw()) * activity;
                 let thousandths = match norm.by {
@@ -89,40 +151,22 @@ impl Norms {
                     Consumer::Equipment(id) => i128::from(strength.ready[id.index()]) * 1000,
                 };
                 rate * thousandths
-            })
-            .sum()
-        };
-        self.stocks.iter().map(need).collect()
+            });
+            *need = uses.sum();
+        }
     }
 
-    /// Сколько товара каждое подразделение хочет держать, в наименьших долях. Первый номер —
-    /// подразделение, второй — товар из `stocks`.
-    pub fn targets(&self, structure: &Structure, strengths: &[Strength]) -> Vec<Vec<i64>> {
-        let own: Vec<Vec<i128>> = strengths
-            .iter()
-            .map(|strength| self.daily(strength, Share::ONE))
-            .collect();
-        // Расход всех, кого подразделение снабжает прямо или через другие штабы.
-        let mut below = vec![vec![0i128; self.stocks.len()]; own.len()];
-        for id in structure.supply_chain().into_iter().rev() {
-            if let Some(supplier) = structure.supplier(id) {
-                for good in 0..self.stocks.len() {
-                    let need = own[id.index()][good] + below[id.index()][good];
-                    below[supplier.index()][good] += need;
-                }
+    /// Сколько товара держать каждому подразделению. `full` — расход при полном участии всех.
+    pub fn targets(&self, full: &Demand, count: usize) -> Rows<FormationId, Target> {
+        let mut targets: Rows<FormationId, Target> = Rows::new(count, self.stocks.len());
+        for id in (0..count).map(FormationId::from_index) {
+            for (index, stock) in self.stocks.iter().enumerate() {
+                targets[id][index] = Target {
+                    own: whole(full.own[id][index] * i128::from(stock.days)),
+                    depot: whole(full.below[id][index] * i128::from(stock.depot_days)),
+                };
             }
         }
-        let scale = i128::from(Self::SCALE);
-        let target = |(stock, (own, below)): (&Stock, (&i128, &i128))| {
-            let need = own * i128::from(stock.days) + below * i128::from(stock.depot_days);
-            i64::try_from((need + scale - 1) / scale).unwrap_or(i64::MAX)
-        };
-        own.iter()
-            .zip(&below)
-            .map(|(own, below)| {
-                let needs = own.iter().zip(below);
-                self.stocks.iter().zip(needs).map(target).collect()
-            })
-            .collect()
+        targets
     }
 }

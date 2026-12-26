@@ -129,3 +129,45 @@ impl<I: Id, T> FromIterator<T> for Table<I, T> {
         }
     }
 }
+
+/// Строки одинаковой длины, по одной на сущность. Все значения лежат в памяти подряд.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Rows<I, T> {
+    width: usize,
+    cells: Vec<T>,
+    marker: PhantomData<fn(I)>,
+}
+
+impl<I, T> Default for Rows<I, T> {
+    fn default() -> Self {
+        Self {
+            width: 0,
+            cells: Vec::new(),
+            marker: PhantomData,
+        }
+    }
+}
+
+impl<I: Id, T: Clone + Default> Rows<I, T> {
+    pub fn new(rows: usize, width: usize) -> Self {
+        Self {
+            width,
+            cells: vec![T::default(); rows * width],
+            marker: PhantomData,
+        }
+    }
+}
+
+impl<I: Id, T> std::ops::Index<I> for Rows<I, T> {
+    type Output = [T];
+
+    fn index(&self, id: I) -> &[T] {
+        &self.cells[id.index() * self.width..][..self.width]
+    }
+}
+
+impl<I: Id, T> std::ops::IndexMut<I> for Rows<I, T> {
+    fn index_mut(&mut self, id: I) -> &mut [T] {
+        &mut self.cells[id.index() * self.width..][..self.width]
+    }
+}

@@ -4,8 +4,8 @@ use lf_core::id::{
     StockAccountId,
 };
 use lf_core::num::{Amount, Qty, Share};
-use lf_military::org::{CommandKind, Formation, OrgType, Organization, Status};
-use lf_military::supply::{Consumer, Equipment, Norms, Stock, Strength, Use};
+use lf_military::org::{CommandKind, Formation, OrgType, Organization, Status, Structure};
+use lf_military::supply::{Consumer, Equipment, Norms, Stock, Strength, Target, Use};
 
 const FOOD: GoodId = GoodId(0);
 const FUEL: GoodId = GoodId(1);
@@ -70,13 +70,50 @@ fn strength(people: i64, tanks: i64) -> Strength {
     }
 }
 
-/// Норма за день, в наименьших долях товара.
+fn formation() -> Formation {
+    Formation {
+        key: String::new(),
+        name: String::new(),
+        state: StateId(0),
+        kind: OrgTypeId(0),
+        establishment: EstablishmentId(0),
+        status: Status::Active,
+        formed: None,
+        disbanded: None,
+        origin: Vec::new(),
+        people: PeopleAccountId(0),
+        goods: StockAccountId(0),
+    }
+}
+
+/// Подразделения, у каждого из которых назван снабжающий.
+fn structure(suppliers: &[Option<u32>]) -> Structure {
+    let types = [OrgType {
+        key: "any".to_owned(),
+        name: "любой".to_owned(),
+        parents: Vec::new(),
+        headquarters: None,
+    }]
+    .into_iter()
+    .collect();
+    let mut org = Organization::default();
+    let day = SimDate::from_days(0);
+    for supplier in suppliers {
+        let senior = supplier.map(|id| (CommandKind::Support, FormationId(id)));
+        let seniors: Vec<_> = senior.into_iter().collect();
+        org.create(&types, formation(), &seniors, day).unwrap();
+    }
+    org.structure(day)
+}
+
+/// Расход одного подразделения за день, в наименьших долях товара.
 fn daily(people: i64, tanks: i64, activity: &str) -> Vec<f64> {
     let activity = Share::parse(activity).unwrap();
-    let scaled = norms().daily(&strength(people, tanks), activity);
+    let alone = structure(&[None]);
+    let demand = norms().demand(&alone, &[strength(people, tanks)], |_| activity);
+    let scaled = demand.own[FormationId(0)].iter();
     scaled
-        .into_iter()
-        .map(|need| need as f64 / Norms::SCALE as f64)
+        .map(|need| *need as f64 / Norms::SCALE as f64)
         .collect()
 }
 
@@ -93,58 +130,44 @@ fn daily_need_follows_people_machines_and_activity() {
 /// Штаб держит запас для всех, кого снабжает, в том числе через другие штабы.
 #[test]
 fn target_covers_everyone_below() {
-    let types = [OrgType {
-        key: "any".to_owned(),
-        name: "любой".to_owned(),
-        parents: Vec::new(),
-        headquarters: None,
-    }]
-    .into_iter()
-    .collect();
-    let mut org = Organization::default();
-    let day = SimDate::from_days(0);
-    let mut add = |senior: Option<FormationId>| {
-        let formation = Formation {
-            key: String::new(),
-            name: String::new(),
-            state: StateId(0),
-            kind: OrgTypeId(0),
-            establishment: EstablishmentId(0),
-            status: Status::Active,
-            formed: None,
-            disbanded: None,
-            origin: Vec::new(),
-            people: PeopleAccountId(0),
-            goods: StockAccountId(0),
-        };
-        let seniors: Vec<_> = senior
-            .map(|id| (CommandKind::Support, id))
-            .into_iter()
-            .collect();
-        org.create(&types, formation, &seniors, day).unwrap()
-    };
-    let top = add(None);
-    let corps = add(Some(top));
-    add(Some(corps));
-    add(Some(corps));
+    let structure = structure(&[None, Some(0), Some(1), Some(1)]);
     let strengths = [
         strength(500, 0),
         strength(1000, 0),
         strength(4000, 30),
         strength(3000, 0),
     ];
-    let targets = norms().targets(&org.structure(day), &strengths);
-    // Продовольствие: 2 т на тысячу человек в день.
-    let food: Vec<i64> = targets.iter().map(|row| row[0]).collect();
-    let depot = |own: i64, below: i64| own * 2 * 5 + below * 2 * 10;
-    assert_eq!(
-        food,
-        [
-            depot(500, 8000),
-            depot(1000, 7000),
-            4000 * 2 * 5,
-            3000 * 2 * 5
-        ]
-    );
-    assert_eq!(targets[2][1], 11_000 * 4);
+    let norms = norms();
+    let full = norms.demand(&structure, &strengths, |_| Share::ONE);
+    let targets = norms.targets(&full, strengths.len());
+    // Продовольствие: 2 т на тысячу человек в день, 5 дней себе и 10 дней подчинённым.
+    let food = |id: u32| targets[FormationId(id)][0];
+    let target = |own: i64, below: i64| Target {
+        own: own * 2 * 5,
+        depot: below * 2 * 10,
+    };
+    assert_eq!(food(0), target(500, 8000));
+    assert_eq!(food(1), target(1000, 7000));
+    assert_eq!(food(2), target(4000, 0));
+    assert_eq!(food(3), target(3000, 0));
+    assert_eq!(targets[FormationId(2)][1].total(), 11_000 * 4);
+}
+
+/// Участие одного подразделения увеличивает расход у него и у всех, кто его снабжает.
+#[test]
+fn demand_adds_up_along_the_chain() {
+    let structure = structure(&[None, Some(0), Some(1)]);
+    let strengths = [strength(500, 0), strength(1000, 0), strength(4000, 30)];
+    let active = |id| {
+        if id == FormationId(2) {
+            Share::ONE
+        } else {
+            Share::ZERO
+        }
+    };
+    let demand = norms().demand(&structure, &strengths, active);
+    let fuel = |id: u32| demand.total(FormationId(id), 1);
+    assert_eq!([fuel(0), fuel(1), fuel(2)], [11_000, 11_000, 11_000]);
+    let food = |id: u32| demand.total(FormationId(id), 0);
+    assert_eq!([food(0), food(1), food(2)], [11_000, 10_000, 8000]);
 }

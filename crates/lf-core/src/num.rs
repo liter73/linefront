@@ -152,7 +152,9 @@ amount!(
 );
 
 impl Share {
-    pub const ONE: Self = Self(1_000_000);
+    /// Сколько наименьших долей в единице.
+    pub const SCALE: i64 = 10i64.pow(Self::DECIMALS);
+    pub const ONE: Self = Self(Self::SCALE);
 }
 
 impl Qty {
