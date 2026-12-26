@@ -54,7 +54,7 @@ test("собранная программа открывает настоящу�
   await expect(first.page.getByRole("heading", { level: 1 })).toHaveText("25 марта 2022", { timeout: 60_000 });
   await expect(map).toBeVisible();
   await first.page.screenshot({ path: "test-results/program.png" });
-  await first.page.getByRole("button", { name: "Источники карты" }).click();
+  await first.page.getByRole("button", { name: "Источники данных" }).click();
   await first.page.getByRole("button", { name: "Показать лицензии" }).click();
   await expect(first.page.getByRole("dialog")).toContainText("MapLibre contributors");
   await close(first.program);

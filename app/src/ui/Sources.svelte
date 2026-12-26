@@ -24,7 +24,7 @@
 >
   <div>
     <header>
-      <h1 id="sources-title">Источники карты</h1>
+      <h1 id="sources-title">Источники данных</h1>
       <button onclick={() => dialog.close()}>Закрыть</button>
     </header>
     <dl>

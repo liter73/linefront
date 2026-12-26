@@ -1,4 +1,4 @@
-/** Откуда взята карта: названия таблиц, слова об уверенности, обязательное указание авторов. */
+/** Откуда взяты данные мира: названия таблиц, слова об уверенности, обязательное указание авторов. */
 import type { SourceInfo } from "./desk";
 import { dayOf, longDate } from "./format";
 
@@ -10,6 +10,17 @@ const TABLES: Record<string, string> = {
   "links.geojson": "Дороги",
   "relief.png": "Рельеф",
   "front_speed.csv": "Движение линии, заданное в сценарии",
+  "scenario.toml": "Нормы и правила",
+  "goods_accounts.csv": "Поставщики и склады",
+  "goods_flows.csv": "Поставки",
+  "people_accounts.csv": "Откуда приходят люди",
+  "people_flows.csv": "Пополнение",
+  "forces_establishments.csv": "Штаты подразделений",
+  "forces_formations.csv": "Подразделения",
+  "forces_links.csv": "Временное подчинение и снабжение",
+  "forces_reserves.csv": "Резервы штабов",
+  "forces_use.csv": "Нормы расхода",
+  "forces_activity.csv": "Участие в боях, заданное в сценарии",
 };
 
 export const tableName = (table: string) => TABLES[table] ?? table;

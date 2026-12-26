@@ -16,7 +16,7 @@ test("дата данных пишется словами, а год остаё�
   expect(written("2021")).toBe("2021");
 });
 
-test("у каждой таблицы карты есть русское название", () => {
+test("у каждой таблицы мира с картой есть русское название", () => {
   for (const key of ["ukraine-2022", "two-banks"]) {
     const text = readFileSync(new URL(`${key}/scenario.toml`, SCENARIOS), "utf8");
     const tables = [...text.matchAll(/^file = "(.+)"$/gm)].map(([, name]) => name!);

@@ -306,7 +306,7 @@ for (const [width, height] of [[1280, 720], [1920, 1080]] as const) {
     await fits("начальный экран");
     await create(page, /Украина/);
     await fits("карта");
-    for (const name of ["Слои", "Приблизить", "Источники карты", "Все миры", "30 дней", "90 дней", "Год"]) {
+    for (const name of ["Слои", "Приблизить", "Источники данных", "Все миры", "30 дней", "90 дней", "Год"]) {
       await expect(button(page, name)).toBeInViewport({ ratio: 1 });
     }
     const box = (await map(page).boundingBox())!;
@@ -316,7 +316,7 @@ for (const [width, height] of [[1280, 720], [1920, 1080]] as const) {
     await expect(page.getByText("Линия стоит на месте, двигать её пока нечему")).toBeVisible();
     await expect(page.getByText("© OpenStreetMap contributors", { exact: true })).toBeVisible();
     expect((await spot(page, tones.plus)).count).toBeGreaterThan(500);
-    await button(page, "Источники карты").click();
+    await button(page, "Источники данных").click();
     await expect(page.getByRole("dialog")).toContainText("Copernicus");
     await button(page, "Показать лицензии").click();
     await expect(page.getByRole("dialog")).toContainText("MapLibre contributors");
