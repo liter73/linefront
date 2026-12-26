@@ -313,7 +313,7 @@ for (const [width, height] of [[1280, 720], [1920, 1080]] as const) {
     expect((box.width * box.height) / (width * height), "карта занимает большую часть окна").toBeGreaterThan(0.6);
 
     await expect(shown(page)).toHaveText("23 февраля 2022");
-    await expect(page.getByText("Войск на карте пока нет")).toBeVisible();
+    await expect(page.getByText("Линия стоит на месте, двигать её пока нечему")).toBeVisible();
     await expect(page.getByText("© OpenStreetMap contributors", { exact: true })).toBeVisible();
     expect((await spot(page, tones.plus)).count).toBeGreaterThan(500);
     await button(page, "Источники карты").click();

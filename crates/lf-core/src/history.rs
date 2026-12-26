@@ -45,6 +45,12 @@ pub enum Metric {
     Activity,
     /// Главное дело подразделения: номер в `Focus::ALL`.
     Focus,
+    /// Сколько людей пришло в подразделение за день.
+    Arrived,
+    /// Сколько товара подразделение получило за день от того, кто его снабжает.
+    Received,
+    /// Сколько товара подразделение израсходовало за день.
+    Used,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]

@@ -4,7 +4,7 @@ use crate::org::{Establishment, Structure};
 use lf_core::id::{
     EquipmentId, EstablishmentId, FormationId, GoodId, Id, PersonClassId, Rows, Table,
 };
-use lf_core::num::{Amount, Qty, Share};
+use lf_core::num::{Amount, Qty, Share, divide};
 use serde::{Deserialize, Serialize};
 
 /// Класс техники. Исправная и неисправная техника — два вида товара, поломка превращает один в
@@ -107,13 +107,25 @@ impl Target {
 
 /// Число долей товара с округлением вверх.
 fn whole(scaled: i128) -> i64 {
-    let scale = i128::from(Norms::SCALE);
-    i64::try_from((scaled + scale - 1) / scale).unwrap_or(i64::MAX)
+    let (whole, _) = divide(scaled + i128::from(Norms::SCALE - 1), Norms::SCALE);
+    i64::try_from(whole).unwrap_or(i64::MAX)
 }
 
 impl Norms {
     /// Во сколько раз числа `Demand` больше наименьшей доли товара: дробь нельзя потерять.
     pub const SCALE: i64 = 1_000_000_000;
+
+    /// Укомплектованность ремонтниками. Если сценарий их не назвал, ремонт идёт в полную силу.
+    pub fn repair_manning(&self, staff: &Establishment, strength: &Strength) -> Share {
+        let mut rows = staff.people.iter();
+        let row = rows.find(|(class, _)| Some(*class) == self.repairers);
+        let Some((class, places)) = row else {
+            return Share::ONE;
+        };
+        let present = strength.people[class.index()].min(*places);
+        let share = i128::from(present) * i128::from(Share::SCALE) / i128::from(*places);
+        Share::from_raw(i64::try_from(share).expect("доля не больше единицы"))
+    }
 
     /// Расход всех подразделений за день при заданном участии каждого.
     pub fn demand(

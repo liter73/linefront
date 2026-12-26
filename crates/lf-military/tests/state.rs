@@ -262,6 +262,53 @@ fn focus_goes_where_the_gain_is() {
     assert_eq!(choose(&full(), &same), None);
 }
 
+/// Срок восстановления виден из формул.
+#[test]
+fn recovery_takes_as_long_as_the_formulas_say() {
+    let recovery = |strength: &Strength, unit: &FormationState| {
+        rules().recovery(&norms(), &staff(), strength, unit)
+    };
+    let best = libm::pow(0.9, 1.4);
+    let rested = state(0.9, 0.9);
+    let (days, value) = recovery(&full(), &rested).unwrap();
+    assert!(days == 0 && close(value, 0.9 * best), "{days} {value}");
+    // Мешает только усталость: √(1 − L) = 0,9 при L = 0,19, а L = 0,6 · 0,925ᵗ.
+    let mut tired = rested.clone();
+    tired.load = 0.6;
+    tired.focus = Focus::Rest;
+    let (days, value) = recovery(&full(), &tired).unwrap();
+    assert!(
+        days == 15 && (value - 0.9 * best).abs() < 1e-6,
+        "{days} {value}"
+    );
+    // Людей половина, и покой их не вернёт: срок тот же, а достижимая способность вдвое ниже.
+    let half = Strength {
+        people: vec![50, 450],
+        ..full()
+    };
+    let (days, value) = recovery(&half, &tired).unwrap();
+    assert!(
+        days == 15 && (value - 0.45 * best).abs() < 1e-6,
+        "{days} {value}"
+    );
+    // Вся техника в ремонте: √q = 0,9 при q = 0,81, а за день чинится 15 % остатка.
+    let broken = Strength {
+        ready: vec![0, 0],
+        broken: vec![20, 40],
+        ..full()
+    };
+    let mut repairing = rested.clone();
+    repairing.focus = Focus::Repair;
+    assert_eq!(recovery(&broken, &repairing).unwrap().0, 11);
+    let mut hungry = tired;
+    hungry.supply = vec![0.0, 1.0];
+    assert_eq!(
+        recovery(&full(), &hungry),
+        None,
+        "без снабжения сил не вернуть"
+    );
+}
+
 #[test]
 fn efforts_are_split_between_three_tasks() {
     let unit = state(0.8, 0.8);

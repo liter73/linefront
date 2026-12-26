@@ -1,11 +1,11 @@
 //! Снабжение войск: заявки, выдача со складов, расход и причины нехватки.
 
-use super::{Forces, context, number};
+use super::{Forces, context, holding, number};
 use crate::system::System;
-use lf_core::book::{Asset, Book, BookError, Posting, PostingKind};
+use lf_core::book::{Book, BookError, Posting, PostingKind};
 use lf_core::date::SimDate;
 use lf_core::id::{EpisodeId, FormationId, GoodId, PersonClassId, Rows, StockAccountId};
-use lf_core::journal::{CauseLink, CauseRef, CauseRole, EpisodeKind, HoldingRef, Journal, Subject};
+use lf_core::journal::{CauseLink, CauseRef, CauseRole, EpisodeKind, Journal, Subject};
 use lf_core::num::{Amount, allocate};
 use lf_core::phase::Phase;
 use lf_military::supply::{Demand, Norms};
@@ -21,7 +21,6 @@ pub(super) struct Debt {
 }
 
 /// Снабжение внутри одного дня. Столбцы идут в порядке `Norms::stocks`.
-#[derive(Default)]
 pub(super) struct Supply {
     demand: Demand,
     requested: Rows<FormationId, i64>,
@@ -31,6 +30,20 @@ pub(super) struct Supply {
 }
 
 impl Supply {
+    pub fn new(count: usize, width: usize) -> Self {
+        Self {
+            demand: Demand::default(),
+            requested: Rows::new(count, width),
+            granted: Rows::new(count, width),
+            fed: Rows::new(count, width),
+        }
+    }
+
+    /// Получено от снабжающего и израсходовано за день.
+    pub fn turnover(&self, id: FormationId, index: usize) -> [i64; 2] {
+        [self.granted[id][index], self.fed[id][index].0]
+    }
+
     pub fn fed(&self, id: FormationId) -> &[(i64, i64)] {
         &self.fed[id]
     }
@@ -73,28 +86,24 @@ impl Forces {
         people: &Book<PersonClassId>,
         journal: &mut Journal,
     ) {
-        self.refresh(date, goods, people);
+        self.structure = self.state.organization.structure(date);
+        self.refresh(goods, people);
         self.levels = self.levels_on(date);
         if date.weekday() == 0 {
             self.choose_tasks(date, journal);
         }
         let level = |id: FormationId| self.levels[id.0 as usize];
         let demand = self.norms.demand(&self.structure, &self.strengths, level);
-        let (count, width) = (self.strengths.len(), self.norms.stocks.len());
-        let mut requested: Rows<FormationId, i64> = Rows::new(count, width);
+        let mut supply = Supply::new(self.strengths.len(), self.norms.stocks.len());
+        supply.demand = demand;
         for id in self.ids() {
             let account = self.formation(id).goods;
             for (index, stock) in self.norms.stocks.iter().enumerate() {
                 let have = goods.balance(account, stock.good).raw();
-                requested[id][index] = (self.targets[id][index].total() - have).max(0);
+                supply.requested[id][index] = (self.targets[id][index].total() - have).max(0);
             }
         }
-        self.supply = Supply {
-            demand,
-            requested,
-            granted: Rows::new(count, width),
-            fed: Rows::new(count, width),
-        };
+        self.supply = supply;
     }
 
     /// P30: каждый склад выдаёт по заявкам то, что лежало на нём утром, кроме собственного запаса.
@@ -167,11 +176,7 @@ impl Forces {
                 let today = debts[id][index];
                 let before = std::mem::replace(&mut self.state.units[id].debts[index], today);
                 let account = self.formation(id).goods;
-                let holding = Subject::Holding(HoldingRef {
-                    book: GoodId::BOOK,
-                    account: account.0,
-                    asset: good.0,
-                });
+                let holding = Subject::Holding(holding(account, good));
                 let kind = EpisodeKind::AccountDeficit;
                 if need == used && unpaid.is_empty() {
                     journal.close(kind, holding, date);

@@ -11,8 +11,8 @@ use lf_core::book::{Asset, Book, BookError, PostCtx, Posting, PostingKind};
 use lf_core::condition::{Factor, Focus, Term};
 use lf_core::date::SimDate;
 use lf_core::history::{Metric, SeriesKey};
-use lf_core::id::{FormationId, GoodId, Id, PersonClassId, Rows, Table};
-use lf_core::journal::{CauseLink, CauseRef, CauseRole, EventKind, Journal, Subject};
+use lf_core::id::{FormationId, GoodId, Id, PersonClassId, Rows, StockAccountId, Table};
+use lf_core::journal::{CauseLink, CauseRef, CauseRole, EventKind, HoldingRef, Journal, Subject};
 use lf_core::num::{Amount, Carry, NumError, Qty, Share};
 use lf_core::phase::{Module, Phase};
 use lf_military::org::{Formation, Organization, Structure};
@@ -110,6 +110,8 @@ pub struct Forces {
     /// Участие и слагаемые изменения состояния за последний день.
     levels: Vec<Share>,
     changes: Vec<Change>,
+    /// Сколько людей пришло за последний день.
+    arrived: Vec<i64>,
     supply: Supply,
 }
 
@@ -120,6 +122,14 @@ fn fraction(share: Share) -> f64 {
 /// Число для рядов и весов причин.
 fn millionths(value: f64) -> i64 {
     (value * Share::SCALE as f64).round() as i64
+}
+
+fn holding(account: StockAccountId, good: GoodId) -> HoldingRef {
+    HoldingRef {
+        book: GoodId::BOOK,
+        account: account.0,
+        asset: good.0,
+    }
 }
 
 fn context(phase: Phase) -> PostCtx {
@@ -195,10 +205,11 @@ impl Forces {
             abilities: Vec::new(),
             levels: Vec::new(),
             changes: vec![Change::default(); count],
-            supply: Supply::default(),
+            arrived: vec![0; count],
+            supply: Supply::new(count, setup.norms.stocks.len()),
         };
         forces.levels = forces.levels_on(date);
-        forces.refresh(date, goods, people);
+        forces.refresh(goods, people);
         forces.abilities = forces.assess();
         forces
     }
@@ -237,16 +248,22 @@ impl Forces {
         let mut metrics = vec![Metric::Ability];
         metrics.extend(Factor::ALL.map(Metric::Factor));
         metrics.extend(Term::ALL.map(Metric::Term));
-        metrics.extend([Metric::Activity, Metric::Focus]);
-        let keys = |id: FormationId| {
+        metrics.extend([Metric::Activity, Metric::Focus, Metric::Arrived]);
+        let mut keys = Vec::new();
+        for (id, formation) in self.state.organization.formations().iter() {
             let subject = Subject::Formation(id);
-            let metrics = metrics.iter();
-            metrics.map(move |metric| SeriesKey {
+            keys.extend(metrics.iter().map(|metric| SeriesKey {
                 subject,
                 metric: *metric,
-            })
-        };
-        self.ids().flat_map(keys).collect()
+            }));
+            for stock in &self.norms.stocks {
+                let subject = Subject::Holding(holding(formation.goods, stock.good));
+                keys.extend(
+                    [Metric::Received, Metric::Used].map(|metric| SeriesKey { subject, metric }),
+                );
+            }
+        }
+        keys
     }
 
     pub(crate) fn write_row(&self, row: &mut Vec<i64>) {
@@ -256,7 +273,13 @@ impl Forces {
             row.push(millionths(ability.value));
             row.extend(ability.factors.map(millionths));
             row.extend(Term::ALL.map(|term| millionths(change.get(term))));
-            row.extend([self.levels[id.index()].raw(), self.state(id).focus as i64]);
+            row.extend([
+                self.levels[id.index()].raw(),
+                self.state(id).focus as i64,
+                self.arrived[id.index()],
+            ]);
+            let stocks = 0..self.norms.stocks.len();
+            row.extend(stocks.flat_map(|index| self.supply.turnover(id, index)));
         }
     }
 
@@ -279,8 +302,7 @@ impl Forces {
     }
 
     /// Пересчитывает то, что следует из книг и структуры: наличие и нормы запаса.
-    fn refresh(&mut self, date: SimDate, goods: &Book<GoodId>, people: &Book<PersonClassId>) {
-        self.structure = self.state.organization.structure(date);
+    fn refresh(&mut self, goods: &Book<GoodId>, people: &Book<PersonClassId>) {
         let formations = self.state.organization.formations();
         self.strengths
             .resize_with(formations.len(), Strength::default);
@@ -293,13 +315,11 @@ impl Forces {
             let machines = |good: GoodId| goods.balance(formation.goods, good).units();
             let classes = || self.norms.equipment.iter().map(|(_, class)| class);
             strength.ready.clear();
-            strength
-                .ready
-                .extend(classes().map(|class| machines(class.ready)));
+            let ready = classes().map(|class| machines(class.ready));
+            strength.ready.extend(ready);
             strength.broken.clear();
-            strength
-                .broken
-                .extend(classes().map(|class| machines(class.broken)));
+            let broken = classes().map(|class| machines(class.broken));
+            strength.broken.extend(broken);
         }
         let full = |_| Share::ONE;
         let full = self.norms.demand(&self.structure, &self.strengths, full);
@@ -391,6 +411,7 @@ impl Forces {
                 let class = PersonClassId::from_index(class);
                 arrival.count = people.received(formation.people, class);
             }
+            self.arrived[id.index()] = day.arrived.iter().map(|arrival| arrival.count).sum();
             day.fed.clear();
             day.fed.extend_from_slice(self.supply.fed(id));
             let training = self.abilities[id.index()][Factor::Training];
@@ -400,17 +421,16 @@ impl Forces {
     }
 
     /// P45: часть исправных машин ломается, часть неисправных возвращается из ремонта.
-    pub(crate) fn wear(
-        &mut self,
-        goods: &mut Book<GoodId>,
-        people: &Book<PersonClassId>,
-    ) -> Result<(), BookError> {
+    pub(crate) fn wear(&mut self, goods: &mut Book<GoodId>) -> Result<(), BookError> {
         for id in self.ids() {
             let formation = &self.state.organization.formations()[id];
             let activity = i128::from(self.levels[id.index()].raw());
-            let repairers = i128::from(self.repairers(formation, people).raw());
+            let staff = &self.norms.establishments[formation.establishment];
+            let repairers = self
+                .norms
+                .repair_manning(staff, &self.strengths[id.index()]);
             let unit = &mut self.state.units[id];
-            let pace = repairers * i128::from(unit.state.effort(Focus::Repair));
+            let pace = i128::from(repairers.raw()) * i128::from(unit.state.effort(Focus::Repair));
             let carries = unit.broken.iter_mut().zip(&mut unit.repaired);
             for ((_, class), (broken, repaired)) in self.norms.equipment.iter().zip(carries) {
                 let count = |good: GoodId| i128::from(goods.balance(formation.goods, good).units());
@@ -440,27 +460,13 @@ impl Forces {
         Ok(())
     }
 
-    /// Укомплектованность ремонтниками. Если сценарий их не назвал, ремонт идёт в полную силу.
-    fn repairers(&self, formation: &Formation, people: &Book<PersonClassId>) -> Share {
-        let staff = &self.norms.establishments[formation.establishment];
-        let mut rows = staff.people.iter();
-        let row = rows.find(|(class, _)| Some(*class) == self.norms.repairers);
-        let Some((class, places)) = row else {
-            return Share::ONE;
-        };
-        let present = people.balance(formation.people, *class).raw().min(*places);
-        let share = i128::from(present) * i128::from(Share::SCALE) / i128::from(*places);
-        Share::from_raw(i64::try_from(share).expect("доля не больше единицы"))
-    }
-
     /// Конец дня для войск: наличие, нормы и способность, сверка способности со слагаемыми.
     pub(crate) fn close_day(
         &mut self,
-        date: SimDate,
         goods: &Book<GoodId>,
         people: &Book<PersonClassId>,
     ) -> Result<(), ForcesError> {
-        self.refresh(date, goods, people);
+        self.refresh(goods, people);
         let abilities = self.assess();
         let before = std::mem::replace(&mut self.abilities, abilities);
         for id in self.ids() {

@@ -139,6 +139,7 @@ fn explained(session: &Session, account: u32, from: &str, to: &str) -> lf_analyt
     let found = explain(
         &session.file,
         &session.scenario,
+        None,
         goods(account),
         day(from),
         day(to),
@@ -260,6 +261,7 @@ fn quiet_period_and_missing_period_are_told_apart() {
     let found = explain(
         &session.file,
         &session.scenario,
+        None,
         goods(1),
         session.scenario.start,
         to,
@@ -269,6 +271,7 @@ fn quiet_period_and_missing_period_are_told_apart() {
     let later = explain(
         &session.file,
         &session.scenario,
+        None,
         goods(1),
         day("2001-01-01"),
         day("2001-02-01"),

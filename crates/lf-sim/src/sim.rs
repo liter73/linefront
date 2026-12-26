@@ -367,8 +367,8 @@ impl Simulation {
         if let Some(forces) = &mut self.forces {
             forces.consume(date, &mut self.goods, &mut self.core.journal)?;
             forces.live(&self.people);
-            forces.wear(&mut self.goods.book, &self.people.book)?;
-            forces.close_day(date, &self.goods.book, &self.people.book)?;
+            forces.wear(&mut self.goods.book)?;
+            forces.close_day(&self.goods.book, &self.people.book)?;
         }
         let frame = match &mut self.space {
             Some(space) => Some(space.advance(date, &mut self.core.journal)?),

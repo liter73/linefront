@@ -1,11 +1,17 @@
 //! Текст для человека.
 
+mod forces;
+mod overview;
+
+pub use forces::{ability_text, forces_text, unit_text};
+use forces::{factor_name, formation_event_text};
+pub use overview::overview_text;
+
 use lf_analytics::front::{self, FrontChange, FrontView, Holding};
-use lf_analytics::{CauseNode, Explanation, Node};
+use lf_analytics::{CauseNode, Explanation, Node, Source};
 use lf_core::book::{Asset, BookKind};
-use lf_core::condition::{Factor, Focus};
 use lf_core::geo::Side;
-use lf_core::id::{FormationId, Id, SpeedId};
+use lf_core::id::{Id, SpeedId};
 use lf_core::journal::{Episode, EpisodeKind, Event, EventKind, FlowRef, HoldingRef, Subject};
 use lf_core::num::{Amount, format_scaled};
 use lf_sim::flow::Per;
@@ -106,7 +112,7 @@ pub fn explanation(scenario: &Scenario, inputs: &[PlayerInput], found: &Explanat
             .collect();
         let width = changes.iter().map(|c| c.chars().count()).max().unwrap_or(0);
         for (part, change) in found.parts.iter().zip(changes) {
-            let name = flow_text(scenario, part.flow).name;
+            let name = source_text(scenario, part.source);
             let done = i128::from(part.change.unsigned_abs());
             let planned = i128::from(part.planned);
             let note = if done < planned {
@@ -127,6 +133,18 @@ pub fn explanation(scenario: &Scenario, inputs: &[PlayerInput], found: &Explanat
         }
     }
     out
+}
+
+fn source_text(scenario: &Scenario, source: Source) -> String {
+    let text = match source {
+        Source::Flow(flow) => return flow_text(scenario, flow).name,
+        Source::Supply => "получено от снабжающего штаба",
+        Source::HandOut => "выдано подчинённым",
+        Source::Use => "израсходовано",
+        Source::Repair => "поломки и ремонт",
+        Source::Leave => "закончилась служба",
+    };
+    text.to_owned()
 }
 
 fn write_cause(
@@ -192,18 +210,6 @@ pub fn episode_text(scenario: &Scenario, episode: &Episode) -> String {
     format!("{what} ({period}), за всё время не хватило {missing} {unit}")
 }
 
-/// Условие, из которых складывается способность подразделения.
-fn factor_name(factor: Factor) -> &'static str {
-    match factor {
-        Factor::People => "люди",
-        Factor::Equipment => "исправная техника",
-        Factor::Supply => "снабжение",
-        Factor::Training => "подготовка",
-        Factor::Cohesion => "организованность",
-        Factor::Freshness => "запас сил",
-    }
-}
-
 fn event_text(scenario: &Scenario, event: &Event) -> String {
     let flow = match event.subject {
         Subject::Flow(flow) => flow,
@@ -226,24 +232,6 @@ fn event_text(scenario: &Scenario, event: &Event) -> String {
             text.per
         ),
         _ => format!("{date}: событие потока «{name}»"),
-    }
-}
-
-fn formation_event_text(scenario: &Scenario, event: &Event, id: FormationId) -> String {
-    let forces = scenario.forces.as_ref();
-    let unit = forces.and_then(|forces| forces.organization.formations().get(id));
-    let name = unit.map_or("", |unit| &unit.name);
-    let date = event.date;
-    match event.kind {
-        EventKind::FocusChanged { to } => {
-            let task = match to {
-                Focus::Study => "учёбой",
-                Focus::Repair => "ремонтом техники",
-                Focus::Rest => "отдыхом",
-            };
-            format!("{date}: «{name}» занимается прежде всего {task}")
-        }
-        _ => format!("{date}: событие подразделения «{name}»"),
     }
 }
 
@@ -301,7 +289,7 @@ pub fn front_text(scenario: &Scenario, view: &FrontView, change: Option<&FrontCh
         table.push([name, whole(area.plus), whole(area.minus)]);
     }
     let _ = writeln!(out, "\nКто сколько занимает, км²:");
-    write_table(&mut out, &table);
+    write_table(&mut out, &table, &[0]);
 
     let listed = |keep: &dyn Fn(&Holding, Side) -> bool| -> Vec<String> {
         let sites = view.sites.iter().filter(|(id, holding)| {
@@ -359,12 +347,20 @@ fn write_change(out: &mut String, scenario: &Scenario, world: &World, change: &F
     }
 }
 
-/// Первый столбец прижат влево, числа вправо.
-fn write_table(out: &mut String, rows: &[[String; 3]]) {
+/// Столбцы из `left` прижаты влево, остальные вправо.
+fn write_table<const N: usize>(out: &mut String, rows: &[[String; N]], left: &[usize]) {
     let width = |column: usize| rows.iter().map(|row| row[column].chars().count()).max();
-    let [first, second, third] = [0, 1, 2].map(|column| width(column).unwrap_or(0));
-    for [name, plus, minus] in rows {
-        let _ = writeln!(out, "  {name:<first$}  {plus:>second$}  {minus:>third$}");
+    let widths: [usize; N] = std::array::from_fn(|column| width(column).unwrap_or(0));
+    for row in rows {
+        let mut line = String::new();
+        for (column, (text, width)) in row.iter().zip(widths).enumerate() {
+            let _ = if left.contains(&column) {
+                write!(line, "  {text:<width$}")
+            } else {
+                write!(line, "  {text:>width$}")
+            };
+        }
+        let _ = writeln!(out, "{}", line.trim_end());
     }
 }
 

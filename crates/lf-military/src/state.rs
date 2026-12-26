@@ -5,12 +5,14 @@
 use crate::org::Establishment;
 use crate::supply::{Norms, Strength};
 use lf_core::condition::{Factor, Focus, Term};
-use lf_core::id::{Id, PersonClassId};
-use lf_core::num::Amount;
+use lf_core::id::{EquipmentId, Id, PersonClassId};
+use lf_core::num::{Amount, Share};
 use serde::{Deserialize, Serialize};
 
 /// Наименьшее значение множителя в произведении: логарифма нуля нет.
 const FLOOR: f64 = 1e-12;
+/// Дальше этого срока восстановление не предсказывается.
+const HORIZON: u32 = 730;
 /// Темп главного дела и двух остальных. Вместе они дают столько же, сколько три обычных.
 const MAIN: i64 = 6;
 const SIDE: i64 = 3;
@@ -292,7 +294,7 @@ impl StateRules {
         };
         let factors = [
             manning,
-            equipped(norms, staff, &strength.ready),
+            equipped(norms, staff, |class| strength.ready[class.index()] as f64),
             state.supplied(),
             mean_training(staff, &strength.people, &state.training),
             state.cohesion,
@@ -341,16 +343,20 @@ impl StateRules {
         state: &FormationState,
     ) -> Option<(Focus, Factor, f64)> {
         let ability = self.ability(norms, staff, strength, state);
+        let all =
+            |class: EquipmentId| strength.ready[class.index()] + strength.broken[class.index()];
+        let all = equipped(norms, staff, |class| all(class) as f64);
+        self.prefer(state.focus, &ability, all)
+    }
+
+    /// То же по готовым множителям. `all` — каким станет множитель техники, если починить всё.
+    fn prefer(&self, now: Focus, ability: &Ability, all: f64) -> Option<(Focus, Factor, f64)> {
         let goal = |focus: Focus| match focus {
             Focus::Study => {
                 let peak = self.peak_training.max(ability[Factor::Training]);
                 (Factor::Training, peak)
             }
-            Focus::Repair => {
-                let fixed = strength.ready.iter().zip(&strength.broken);
-                let fixed: Vec<i64> = fixed.map(|(ready, broken)| ready + broken).collect();
-                (Factor::Equipment, equipped(norms, staff, &fixed))
-            }
+            Focus::Repair => (Factor::Equipment, all),
             Focus::Rest => (Factor::Freshness, 1.0),
         };
         let gain = |focus: Focus| {
@@ -360,17 +366,67 @@ impl StateRules {
         let best = Focus::ALL
             .into_iter()
             .max_by(|a, b| gain(*a).total_cmp(&gain(*b)).then(b.cmp(a)))?;
-        let better = best != state.focus && gain(best) >= gain(state.focus) * self.margin;
+        let better = best != now && gain(best) >= gain(now) * self.margin;
         better.then(|| (best, goal(best).0, gain(best) - 1.0))
+    }
+
+    /// Когда покой вернёт подразделению девять десятых способности, которой оно достигло бы за
+    /// два года с нынешними людьми, машинами и снабжением: через сколько дней и какой она будет.
+    /// Нет, если снабжения нет и сил не вернуть.
+    pub fn recovery(
+        &self,
+        norms: &Norms,
+        staff: &Establishment,
+        strength: &Strength,
+        state: &FormationState,
+    ) -> Option<(u32, f64)> {
+        let mut state = state.clone();
+        let quiet = Day {
+            arrived: vec![Arrival::default(); self.recruits.len()],
+            ..Day::default()
+        };
+        let repairers = fraction(norms.repair_manning(staff, strength));
+        let counts = strength.ready.iter().zip(&strength.broken);
+        let mut machines: Vec<[f64; 2]> = counts
+            .map(|(ready, broken)| [*ready as f64, *broken as f64])
+            .collect();
+        let mut path = Vec::new();
+        for day in 0..=HORIZON {
+            let mut ability = self.ability(norms, staff, strength, &state);
+            let ready = |class: EquipmentId| machines[class.index()][0];
+            ability.factors[Factor::Equipment as usize] = equipped(norms, staff, ready);
+            path.push(self.value(&ability.factors));
+            if day % 7 == 0 {
+                let all = |class: EquipmentId| machines[class.index()].iter().sum();
+                let choice = self.prefer(state.focus, &ability, equipped(norms, staff, all));
+                state.focus = choice.map_or(state.focus, |(focus, ..)| focus);
+            }
+            let pace = repairers * state.pace(Focus::Repair);
+            for ((_, class), [ready, broken]) in norms.equipment.iter().zip(&mut machines) {
+                let fixed = *broken * (pace / f64::from(class.repair_days)).min(1.0);
+                let change = fixed - *ready * fraction(class.wear_rest);
+                *ready += change;
+                *broken -= change;
+            }
+            state.step(self, staff, strength, &quiet, ability[Factor::Training]);
+        }
+        let goal = 0.9 * path.last().expect("путь начинается с нынешнего дня");
+        let days = path.iter().position(|value| *value >= goal)?;
+        (goal > 1e-6).then_some((days as u32, goal))
     }
 }
 
+fn fraction(share: Share) -> f64 {
+    share.raw() as f64 / Share::SCALE as f64
+}
+
 /// Доля исправной штатной техники с учётом важности классов.
-fn equipped(norms: &Norms, staff: &Establishment, ready: &[i64]) -> f64 {
+fn equipped(norms: &Norms, staff: &Establishment, ready: impl Fn(EquipmentId) -> f64) -> f64 {
     let (mut sum, mut whole) = (0.0, 0.0);
     for (class, places) in &staff.equipment {
         let weight = norms.equipment[*class].weight.raw() as f64;
-        sum += weight * ready[class.index()].min(*places) as f64 / *places as f64;
+        let places = *places as f64;
+        sum += weight * ready(*class).min(places) / places;
         whole += weight;
     }
     if whole > 0.0 { sum / whole } else { 1.0 }

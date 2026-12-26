@@ -4,6 +4,17 @@ use lf_core::num::{Amount, Carry, Qty, allocate};
 use lf_core::phase::{Module, Phase};
 use proptest::prelude::*;
 
+fn carry_keeps_the_sum(steps: &[i128], den: i64) -> Result<(), TestCaseError> {
+    let mut carry = Carry::default();
+    let (mut taken, mut sum) = (0i128, 0i128);
+    for step in steps {
+        sum += step;
+        taken += i128::from(carry.take(*step, den).unwrap());
+        prop_assert_eq!(taken, sum / i128::from(den));
+    }
+    Ok(())
+}
+
 proptest! {
     #[test]
     fn allocation_is_exact(total in 0i64..=i64::MAX, weights in prop::collection::vec(0i64..=i64::MAX, 1..20)) {
@@ -21,15 +32,17 @@ proptest! {
     }
 
     #[test]
-    fn carry_never_loses_units(steps in prop::collection::vec(0i64..1_000_000, 1..200), den in 1i64..10_000) {
-        let mut carry = Carry::default();
-        let mut taken = 0i128;
-        let mut sum = 0i128;
-        for step in steps {
-            sum += i128::from(step);
-            taken += i128::from(carry.take(i128::from(step), den).unwrap());
-            prop_assert_eq!(taken, sum / i128::from(den));
-        }
+    fn carry_never_loses_units(steps in prop::collection::vec(0i128..1_000_000, 1..200), den in 1i64..10_000) {
+        carry_keeps_the_sum(&steps, den)?;
+    }
+
+    /// Числа по обе стороны от предела в 64 бита идут вперемешку.
+    #[test]
+    fn carry_is_exact_for_long_numbers(
+        steps in prop::collection::vec(prop_oneof![0i128..1 << 40, 0i128..1 << 64, 0i128..1 << 80], 1..100),
+        den in 1i64 << 24..=i64::MAX,
+    ) {
+        carry_keeps_the_sum(&steps, den)?;
     }
 
     /// Удачные и неудачные проводки вперемешку: баланс сходится всегда.

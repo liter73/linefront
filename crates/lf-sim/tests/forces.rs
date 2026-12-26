@@ -9,8 +9,11 @@ use lf_core::condition::{Factor, Focus, Term};
 use lf_core::date::SimDate;
 use lf_core::history::{DayRecord, Metric, SeriesKey, combined_hash};
 use lf_core::id::{EquipmentId, FlowId, FormationId, GoodId, Id, InputId, PersonClassId};
-use lf_core::journal::{CauseRef, Episode, EpisodeKind, Event, EventKind, HoldingRef, Subject};
+use lf_core::journal::{
+    CauseRef, Episode, EpisodeKind, Event, EventKind, FlowRef, HoldingRef, Subject,
+};
 use lf_core::num::{Amount, Share};
+use lf_military::org::Formation;
 use lf_sim::scenario::{Files, Scenario};
 use lf_sim::{Forces, InputAction, Simulation};
 use std::collections::BTreeMap;
@@ -657,6 +660,60 @@ fn forces_resume_from_sections() {
 }
 
 /// Эталон: другое значение означает, что расчёт войск изменился. На всех системах он один.
+/// Полученное, израсходованное и выданное подчинённым объясняют остаток каждого дня.
+#[test]
+fn supply_series_explain_every_balance() {
+    let scenario = Scenario::from_files(&scenario_files("two-banks")).unwrap();
+    let mut sim = Simulation::new(&scenario, 1).unwrap();
+    let keys = sim.series();
+    let column = |subject: Subject, metric: Metric| {
+        let key = SeriesKey { subject, metric };
+        keys.iter().position(|other| *other == key)
+    };
+    let mut before = sim.row();
+    let (mut handed_out, mut arrived) = (0, 0);
+    for record in run(&mut sim, "2000-03-15") {
+        let forces = forces(&sim);
+        let structure = forces.organization().structure(record.date);
+        let value = |subject, metric| column(subject, metric).map_or(0, |index| record.row[index]);
+        let done = |book, flow| value(Subject::Flow(FlowRef { book, flow }), Metric::Done);
+        for (id, unit) in forces.organization().formations().iter() {
+            for stock in &forces.norms().stocks {
+                let holding = |unit: &Formation| {
+                    let (book, account) = (BookKind::Goods, unit.goods.0);
+                    let asset = stock.good.0;
+                    Subject::Holding(HoldingRef {
+                        book,
+                        account,
+                        asset,
+                    })
+                };
+                let own = holding(unit);
+                let juniors = structure.supplied(id).iter();
+                let given: i64 = juniors
+                    .map(|junior| holding(&forces.organization().formations()[*junior]))
+                    .map(|junior| value(junior, Metric::Received))
+                    .sum();
+                let balance = column(own, Metric::Balance).unwrap();
+                let imports = scenario.goods.flows.iter();
+                let imports = imports.filter(|(_, def)| def.to == Some(unit.goods));
+                let imports = imports.filter(|(_, def)| def.asset == stock.good);
+                let imports: i64 = imports.map(|(id, _)| done(BookKind::Goods, id)).sum();
+                let sum = imports + value(own, Metric::Received) - value(own, Metric::Used) - given;
+                assert_eq!(record.row[balance] - before[balance], sum, "{}", unit.key);
+                handed_out += given;
+            }
+            let recruits = scenario.people.flows.iter();
+            let recruits = recruits.filter(|(_, def)| def.to == Some(unit.people));
+            let came: i64 = recruits.map(|(id, _)| done(BookKind::People, id)).sum();
+            assert_eq!(value(Subject::Formation(id), Metric::Arrived), came);
+            arrived += came;
+        }
+        before.clone_from(&record.row);
+    }
+    assert!(handed_out > 0 && arrived > 0);
+}
+
 #[test]
 fn golden_forces_hash() {
     let mut sim = changed(&[]);

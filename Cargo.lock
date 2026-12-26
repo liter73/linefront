@@ -1815,6 +1815,7 @@ name = "lf-analytics"
 version = "0.1.0"
 dependencies = [
  "lf-core",
+ "lf-military",
  "lf-sim",
  "lf-spatial",
  "lf-store",
