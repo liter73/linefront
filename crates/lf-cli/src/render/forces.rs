@@ -141,11 +141,13 @@ pub fn unit_text(scenario: &Scenario, forces: &Forces, view: &UnitView) -> Strin
         percent(view.ability.value),
         factor_name(view.limit)
     );
+    let title = ["", "сейчас", "готовность, будь здесь 100 %"].map(str::to_owned);
     let factors = Factor::ALL.map(|factor| {
-        let name = factor_name(factor).to_owned();
-        [name, percent(view.ability[factor])]
+        let (now, then) = (view.ability[factor], view.relieved[factor as usize]);
+        [factor_name(factor).to_owned(), percent(now), percent(then)]
     });
-    write_table(&mut out, &factors, &[0]);
+    let table: Vec<_> = [title].into_iter().chain(factors).collect();
+    write_table(&mut out, &table, &[0]);
     let recovery = match view.recovery {
         Some((days @ 1.., value)) => format!(
             "В покое и при нынешнем снабжении она поднимется до {}, дней: {days}",

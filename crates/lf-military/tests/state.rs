@@ -124,6 +124,27 @@ fn newcomers_dilute_training() {
 
 /// Новички ещё не сработались с остальными, поэтому организованность падает на их долю в штате.
 /// Люди сверх штата её не меняют: это резерв.
+/// Срок службы может закончиться в день прихода: пришедших тогда больше, чем осталось.
+#[test]
+fn newcomers_who_leave_at_once_spoil_nothing() {
+    for (present, arrived) in [(0, 1), (3, 5)] {
+        let mut unit = state(0.8, 0.8);
+        let strength = Strength {
+            people: vec![0, present],
+            ..full()
+        };
+        let mut day = quiet();
+        day.activity = 1.0;
+        day.arrived[SOLDIER] = Arrival {
+            count: arrived,
+            training: 0.2,
+        };
+        unit.step(&rules(), &staff(), &strength, &day, 0.8);
+        assert!(close(unit.training[SOLDIER], 0.2), "{unit:?}");
+        assert!((0.0..=0.9).contains(&unit.cohesion), "{unit:?}");
+    }
+}
+
 #[test]
 fn newcomers_loosen_the_unit() {
     let mut unit = state(0.8, 0.8);
@@ -216,6 +237,18 @@ fn the_weakest_factor_is_named() {
     hungry.supply[1] = 0.5;
     let hungry = ability(&full(), &hungry);
     assert_eq!(rules().limit(&hungry), Factor::Supply);
+
+    // Ограничивает то, что вернуло бы больше всего. Полный множитель вернуть ничего не может.
+    let relieved = |ability: &Ability| Factor::ALL.map(|factor| rules().relieved(ability, factor));
+    let [people, equipment, supply, ..] = relieved(&half);
+    assert!(close(people, whole.value) && close(equipment, half.value) && people > supply);
+    let mut starved = unit.clone();
+    starved.supply[1] = 0.0;
+    let starved = relieved(&ability(&full(), &starved));
+    assert!(
+        close(starved[Factor::Supply as usize], whole.value),
+        "{starved:?}"
+    );
 
     // Лишние солдаты не заменяют офицеров, лишние грузовики не заменяют танки.
     let lopsided = Strength {

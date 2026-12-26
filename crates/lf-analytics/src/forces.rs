@@ -101,6 +101,8 @@ pub struct UnitView {
     pub branch: Summary,
     pub ability: Ability,
     pub limit: Factor,
+    /// Какой была бы способность, будь каждый из множителей полным, в порядке `Factor::ALL`.
+    pub relieved: [f64; 6],
     pub activity: f64,
     pub focus: Focus,
     pub people: Vec<PeopleRow>,
@@ -190,6 +192,7 @@ pub fn unit(
         branch: row.branch,
         ability: unit.ability,
         limit: row.own.limit,
+        relieved: Factor::ALL.map(|factor| forces.rules().relieved(&unit.ability, factor)),
         activity: fraction(unit.activity.raw()),
         focus: unit.focus,
         people: people

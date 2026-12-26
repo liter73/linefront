@@ -186,7 +186,7 @@ fn mistakes_name_the_line() {
         ),
         (
             broken(units, "west.b12,12-я", "west.b11,12-я"),
-            ["forces_formations.csv, строка 5", "уже описано в строке 4"],
+            ["forces_formations.csv, строка 5", "уже есть в строке 4"],
         ),
         (
             broken(
@@ -231,6 +231,25 @@ fn mistakes_name_the_line() {
         (
             broken("forces_use.csv", "fuel,gun", "ful,gun"),
             ["forces_use.csv, строка 5", "возможно, «fuel»"],
+        ),
+        (
+            broken("forces_use.csv", "fuel,carrier", "fuel,tank"),
+            [
+                "forces_use.csv, строка 4",
+                "«fuel, tank» уже есть в строке 3",
+            ],
+        ),
+        (
+            broken("scenario.toml", "good = \"ammo\"", "good = \"fuel\""),
+            ["scenario.toml", "запас «fuel» описан дважды"],
+        ),
+        (
+            broken(
+                "scenario.toml",
+                "state = \"east\"\npeople",
+                "state = \"west\"\npeople",
+            ),
+            ["scenario.toml", "войска страны «west» описаны дважды"],
         ),
         (
             broken(

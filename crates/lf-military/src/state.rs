@@ -178,7 +178,8 @@ impl FormationState {
         let trained = |values: &[f64]| mean_training(staff, people, values);
         for ((value, count), new) in self.training.iter_mut().zip(people).zip(&day.arrived) {
             if new.count > 0 {
-                let share = new.count as f64 / *count as f64;
+                // Срок службы мог закончиться в день прихода, тогда пришло больше, чем осталось.
+                let share = new.count as f64 / new.count.max(*count) as f64;
                 *value += (new.training - *value) * share;
             }
         }
@@ -193,7 +194,7 @@ impl FormationState {
         let (mut stayed, mut present) = (0, 0);
         for (class, places) in &staff.people {
             let count = people[class.index()];
-            stayed += (count - day.arrived[class.index()].count).min(*places);
+            stayed += (count - day.arrived[class.index()].count).clamp(0, *places);
             present += count.min(*places);
         }
         if present > stayed {
@@ -313,6 +314,14 @@ impl StateRules {
             .into_iter()
             .min_by(|a, b| part(a).total_cmp(&part(b)));
         weakest.expect("множителей шесть")
+    }
+
+    /// Какой была бы способность, будь этот множитель полным.
+    pub fn relieved(&self, ability: &Ability, factor: Factor) -> f64 {
+        let others = Factor::ALL.into_iter().filter(|other| *other != factor);
+        others
+            .map(|other| self.powered(other, ability[other]))
+            .product()
     }
 
     /// Какую часть изменения способности дал каждый множитель. Сумма равна изменению.

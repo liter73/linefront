@@ -27,7 +27,7 @@ use lf_military::supply::{Consumer, Equipment, Norms, Stock, Strength, Use};
 use lf_world::table::{Loader, MAIN, Row, Sheet, TableError, file_error, keys, lookup};
 use lf_world::{Role, World};
 use serde::Deserialize;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 const ESTABLISHMENTS: &str = "forces_establishments.csv";
 const FORMATIONS: &str = "forces_formations.csv";
@@ -162,8 +162,12 @@ pub(super) fn read(
                 "запас «{good}»: нужны days не меньше 1 и depot_days не меньше 2"
             )));
         }
+        let good = lookup("товар", &entry.good, &known).map_err(fail)?;
+        if norms.stocks.iter().any(|stock| stock.good == good) {
+            return Err(fail(format!("запас «{}» описан дважды", entry.good)));
+        }
         norms.stocks.push(Stock {
-            good: lookup("товар", &entry.good, &known).map_err(fail)?,
+            good,
             days: entry.days,
             depot_days: entry.depot_days,
         });
@@ -280,7 +284,12 @@ fn armies(
     people: &BookSetup<PersonClassId>,
 ) -> Result<Vec<Army>, TableError> {
     let accounts = keys(&people.accounts, |account| &account.key);
+    let mut seen = BTreeSet::new();
     let read = |entry: ArmyEntry| {
+        if !seen.insert(entry.state.clone()) {
+            let state = &entry.state;
+            return Err(fail(format!("войска страны «{state}» описаны дважды")));
+        }
         let home = lookup("счёт людей", &entry.people, &accounts).map_err(fail)?;
         if people.accounts[home].kind != AccountKind::Boundary {
             let key = &entry.people;
@@ -389,12 +398,15 @@ fn uses(
     let Some(sheet) = files.sheet(USES, &["good", "by", "rest", "active"])? else {
         return Ok(Vec::new());
     };
+    let mut seen = Seen::default();
     let read = |row: Row<'_>| {
-        let good = row.lookup("товар", row.required("good")?, goods)?;
+        let (what, by) = (row.required("good")?, row.required("by")?);
+        seen.first("расход", &row, &format!("{what}, {by}"))?;
+        let good = row.lookup("товар", what, goods)?;
         if !stocks.iter().any(|stock| stock.good == good) {
             return Err(row.error("для этого товара нет нормы запаса, добавьте [[forces.stock]]"));
         }
-        let by = match row.required("by")? {
+        let by = match by {
             "thousand" => Consumer::ThousandPeople,
             key => Consumer::Equipment(row.lookup("класс техники", key, machines)?),
         };
@@ -494,7 +506,7 @@ struct Seen(BTreeMap<String, u64>);
 impl Seen {
     fn first(&mut self, what: &str, row: &Row<'_>, key: &str) -> Result<String, TableError> {
         match self.0.insert(key.to_owned(), row.line) {
-            Some(line) => Err(row.error(format!("{what} «{key}» уже описано в строке {line}"))),
+            Some(line) => Err(row.error(format!("{what} «{key}» уже есть в строке {line}"))),
             None => Ok(key.to_owned()),
         }
     }
