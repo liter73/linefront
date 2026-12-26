@@ -203,6 +203,10 @@ pub(super) fn short_text(session: &Session, story: &Story) -> String {
 
 /// Распоряжения по порядку. Если `all` не просили, показаны только последние.
 pub fn orders_text(session: &Session, stories: &[Story], all: bool) -> Result<String, ForcesError> {
+    if session.scenario.command.is_none() {
+        let why = "сценарий не описывает их работу или мир создан раньше, чем они появились";
+        return Ok(format!("В этом мире штабы не приказывают: {why}\n"));
+    }
     if stories.is_empty() {
         return Ok("Распоряжений за это время не было\n".to_owned());
     }

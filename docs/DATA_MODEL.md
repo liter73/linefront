@@ -272,7 +272,7 @@ struct Attribution { day, subject, metric, delta, parts: Vec<(FactorKey, CauseRe
 | `hand_over` | `target`: кому, `items` |
 | `restore`, `priority` | никаких |
 | `reassign` | `target`: новый вышестоящий, `kind`: `administrative`, `operational` или `support` |
-| `form` | `target`: ключ нового подразделения, `name`, `kind`: вид организации, `establishment`: штат, `origin`: из кого оно создано, через пробел, если есть |
+| `form` | `target`: ключ нового подразделения, которого нет ни у одного счёта, `name`, `kind`: вид организации, `establishment`: штат, `origin`: из кого оно создано, через пробел, если есть |
 | `disband` | `target`: кому сдать людей и имущество |
 | `group` | `target`: кого объединить, через пробел, `until`: первый день, когда группы уже нет |
 

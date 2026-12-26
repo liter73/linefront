@@ -288,6 +288,21 @@ fn explain_unit_reaches_the_cause() {
 
 /// Каждое распоряжение рассказано до конца: кто приказал, что ответили, что привезли и чем
 /// кончилось. Распоряжения отданы в первый же день, пока штабы ещё не взялись за дело сами.
+/// Мир, созданный до штабов, не должен выглядеть как мир, где просто ничего не приказали.
+#[test]
+fn a_world_without_headquarters_says_so() {
+    let folder = map_to_edit();
+    let at = folder.path();
+    let main = at.join("карта/scenario.toml");
+    let text = std::fs::read_to_string(&main).unwrap();
+    let from = text.find("[forces.command]").unwrap();
+    let until = from + text[from..].find("[[").unwrap();
+    std::fs::write(&main, [&text[..from], &text[until..]].concat()).unwrap();
+    ok(at, &["new", "--scenario", "карта", "--out", "мир"]);
+    let text = ok(at, &["orders", "мир"]);
+    assert!(text.contains("В этом мире штабы не приказывают"), "{text}");
+}
+
 #[test]
 fn orders_tell_the_story() {
     let folder = map_to_edit();

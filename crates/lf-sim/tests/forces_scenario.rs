@@ -484,6 +484,14 @@ fn mistakes_in_orders_name_the_line() {
             "«west.b11» уже есть",
         ),
         (
+            "2000-02-01,west.hq,west.c2,form,west.supplier,,,Новая,brigade,west.mech,",
+            "ключ «west.supplier» уже занят другим счётом",
+        ),
+        (
+            "2000-02-01,west.hq,west.c2,form,west.transit,,,Новая,brigade,west.mech,",
+            "ключ «west.transit» уже занят другим счётом",
+        ),
+        (
             "2000-02-01,west.hq,west.c2,form,west.new,,,Новая,corps,west.corps,",
             "не может подчиняться",
         ),

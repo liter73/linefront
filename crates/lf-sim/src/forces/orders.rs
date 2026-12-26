@@ -687,6 +687,8 @@ impl Forces {
             };
             let outcome = if is_enough(wanted, &directive.moves) {
                 Outcome::Done
+            } else if directive.moves.is_empty() && !whole {
+                Outcome::Cancelled
             } else {
                 Outcome::InPart
             };

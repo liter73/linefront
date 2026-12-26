@@ -314,11 +314,8 @@ fn nobody_is_lost_if_the_brigade_is_gone() {
                 2000-02-01,west.hq,west.b24,disband,west.b21,,,,,,";
     let mut world = World::quiet(rows);
     world.run("2000-02-07");
-    assert_eq!(
-        world.outcome(0).unwrap().1,
-        Outcome::InPart,
-        "принять некому"
-    );
+    let outcome = world.outcome(0).unwrap().1;
+    assert_eq!(outcome, Outcome::Cancelled, "принять некому");
     assert_eq!(world.people("west.b24"), 0);
     world.run("2000-02-20");
     let count = |items: &[(HoldingRef, i64)]| items.iter().map(|(_, count)| *count).collect();

@@ -2,7 +2,7 @@
 
 mod common;
 
-use common::{World, day, files, quiet};
+use common::{World, day, files, quiet, with_orders};
 use lf_analytics::orders::{Story, basis, orders};
 use lf_core::condition::Factor;
 use lf_core::directive::{Order, OrderKind, Outcome, Refusal, Verdict};
@@ -69,6 +69,33 @@ fn a_story_goes_from_the_order_to_its_end() {
     // Распоряжение сценария ни на каких сведениях не основано.
     let found = basis(&world.session.file, world.forces(), first).unwrap();
     assert_eq!(found, None);
+}
+
+/// Подразделение, созданное посреди счёта, живёт в файле так же, как в памяти, даже если мир
+/// открывали заново в тот самый день, когда оно появилось.
+#[test]
+fn a_new_formation_survives_reopening() {
+    let rows = "2000-02-01,west.hq,west.c2,form,west.b25,,,25-я бригада,brigade,west.mech,west.b22 west.b23\n\
+                2000-02-03,west.hq,west.b22,disband,west.b25,,,,,,\n\
+                2000-02-03,west.hq,west.b23,disband,west.b25,,,,,,";
+    let files = with_orders(rows);
+    let mut whole = World::new(&files);
+    whole.run("2000-03-10");
+    let mut parts = World::new(&files);
+    for until in ["2000-01-31", "2000-02-01", "2000-02-02", "2000-02-20"] {
+        parts.run(until);
+        parts = parts.reopen();
+    }
+    parts.run("2000-03-10");
+    let parts = parts.reopen();
+    assert_eq!(parts.session.sim.sections(), whole.session.sim.sections());
+    assert_eq!(stories(&parts), stories(&whole));
+    for date in ["2000-01-31", "2000-02-02", "2000-02-15", "2000-03-10"] {
+        assert_eq!(parts.tree(date), whole.tree(date), "{date}");
+    }
+    parts.session.check().unwrap();
+    let report = parts.session.replay().unwrap();
+    assert_eq!((report.days, report.mismatch), (69, None));
 }
 
 /// Штаб решает по сводке, а рядом видно, как было на самом деле.

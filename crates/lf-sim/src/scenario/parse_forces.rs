@@ -30,7 +30,7 @@ use lf_military::org::{
 use lf_military::state::{FormationState, StateRules};
 use lf_military::supply::{Consumer, Equipment, Norms, Stock, Strength, Use};
 use lf_world::table::{Loader, MAIN, Row, Sheet, TableError, file_error, keys, lookup};
-use lf_world::{Role, World};
+use lf_world::{Role, State, World};
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -821,7 +821,7 @@ impl Reader<'_> {
         for army in self.armies.clone() {
             let state = &self.world.states[army.state];
             let account = Account {
-                key: format!("{}.transit", state.key),
+                key: road_key(state),
                 name: format!("{}: в пути", state.name),
                 kind: AccountKind::Internal,
             };
@@ -892,6 +892,10 @@ impl Reader<'_> {
         let mut orders: Vec<PlannedOrder> = Vec::new();
         for row in sheet.rows() {
             let order = words.read(&row, &mut formations)?;
+            if let Some(new) = order.creates.as_ref().filter(|new| self.is_taken(&new.key)) {
+                let message = format!("ключ «{}» уже занят другим счётом", new.key);
+                return Err(row.error(message));
+            }
             let last = orders.last().map_or(self.start, |order| order.date);
             if order.date < last || order.date <= self.start {
                 return Err(row.error(format!(
@@ -904,6 +908,18 @@ impl Reader<'_> {
             orders.push(order);
         }
         Ok((orders, organization))
+    }
+
+    /// Есть ли счёт с таким ключом. У нового подразделения будут свои счета, и их ищут по ключу.
+    fn is_taken(&self, key: &str) -> bool {
+        let people = self.people.accounts.iter().map(|(_, account)| account);
+        let goods = self.goods.accounts.iter().map(|(_, account)| account);
+        let mut roads = self
+            .armies
+            .iter()
+            .map(|army| &self.world.states[army.state]);
+        people.chain(goods).any(|account| account.key == key)
+            || roads.any(|state| road_key(state) == key)
     }
 
     /// Выполняет распоряжение на копии структуры в день, когда оно дойдёт.
@@ -989,6 +1005,11 @@ impl Reader<'_> {
         }
         Ok(())
     }
+}
+
+/// Ключ счёта, на котором лежит то, что в пути.
+fn road_key(state: &State) -> String {
+    format!("{}.transit", state.key)
 }
 
 /// Слова, которые встречаются в таблице распоряжений.
