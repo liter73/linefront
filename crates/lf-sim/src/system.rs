@@ -339,14 +339,14 @@ impl<A: Asset> System<A> {
         ctx: &mut DayCtx<'_>,
     ) {
         let subject = Self::subject(id);
-        let event = ctx
-            .journal
-            .event(ctx.date, Phase::Open, kind, subject, vec![cause]);
         let grew = match kind {
             EventKind::FlowStarted => true,
             EventKind::FlowChanged { from, to } => to > from,
             _ => false,
         };
+        let event = ctx
+            .journal
+            .event(ctx.date, Phase::Open, kind, subject, vec![cause]);
         let def = &self.defs[id];
         let baseline = def.amount.raw();
         // Запас по норме ещё предстоит восстановить: до тех пор остановка остаётся причиной.

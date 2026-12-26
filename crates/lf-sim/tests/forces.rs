@@ -3,7 +3,7 @@
 mod common;
 
 use common::forces::{MACHINES, Rules, Unit, build};
-use common::{day, scenario_files};
+use common::{day, scenario_files, without_command};
 use lf_core::book::BookKind;
 use lf_core::condition::{Factor, Focus, Term};
 use lf_core::date::SimDate;
@@ -25,9 +25,11 @@ fn world(files: &Files) -> Simulation {
     Simulation::new(&Scenario::from_files(files).unwrap(), 1).unwrap()
 }
 
-/// «Два берега» с заменами вида «файл, что, на что».
+/// «Два берега» с заменами вида «файл, что, на что». Штабы здесь не командуют: снабжение и
+/// состояние проверяются отдельно от распоряжений.
 fn changed(changes: &[(&str, &str, &str)]) -> Simulation {
     let mut files = scenario_files("two-banks");
+    without_command(&mut files);
     for (file, from, to) in changes {
         let text = String::from_utf8(files[*file].clone()).unwrap();
         assert!(text.contains(from), "в {file} нет «{from}»");

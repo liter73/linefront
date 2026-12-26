@@ -1,8 +1,10 @@
 //! Штаб знает о подчинённых меньше, чем есть на самом деле: сводка идёт несколько дней, ждёт своей
 //! очереди и читается с ошибкой.
 
+mod common;
+
 use lf_core::date::SimDate;
-use lf_core::id::{EquipmentId, FormationId, Id, PersonClassId};
+use lf_core::id::{EquipmentId, EventId, FormationId, Id, PersonClassId};
 use lf_core::rng::RngRoot;
 use lf_military::command::{CommandRules, Count, Desk, Report};
 use lf_military::org::Establishment;
@@ -16,6 +18,7 @@ fn rules() -> CommandRules {
     CommandRules {
         error: 0.03,
         alarm: 0.15,
+        ..common::rules()
     }
 }
 
@@ -310,4 +313,40 @@ fn an_empty_office_is_quiet() {
         *count = Count::default();
     }
     assert_eq!(office.desk.summary(own.clone()), own);
+}
+
+/// Распоряжения отнимают время у сводок: пока штаб их пишет и разбирает, он читает меньше.
+#[test]
+fn orders_take_the_time_of_reports() {
+    let mut office = Office::new(4, 4);
+    for _ in 0..10 {
+        office.live(|_| PEOPLE);
+    }
+    assert!((office.desk.overload() - 0.0).abs() < 1e-12);
+    // Шесть дел: два дня работы вместе со сводками. Сначала дела, потом сводки.
+    for event in 0..6 {
+        office.desk.engage(EventId(event));
+    }
+    office.live(|_| PEOPLE);
+    assert!(
+        (office.desk.overload() - 0.6).abs() < 1e-12,
+        "сделано 4 из 10"
+    );
+    let read = |office: &Office| {
+        let ids = office.juniors.iter();
+        ids.filter(|id| office.age(**id) == DELAY).count()
+    };
+    assert_eq!(read(&office), 0);
+    office.live(|_| PEOPLE);
+    assert!((office.desk.overload() - 2.0 / 6.0).abs() < 1e-12);
+    assert_eq!(read(&office), 2);
+    office.live(|_| PEOPLE);
+    assert_eq!(read(&office), 4);
+    // Спокойствие наступает через неделю без спешки.
+    let calm = std::iter::repeat_with(|| {
+        let calm = office.desk.is_calm();
+        office.live(|_| PEOPLE);
+        calm
+    });
+    assert_eq!(calm.take_while(|calm| !calm).count(), 6);
 }

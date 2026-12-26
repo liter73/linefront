@@ -56,10 +56,26 @@ pub struct FormationState {
 }
 
 /// Пополнение за день.
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
 pub struct Arrival {
     pub count: i64,
     pub training: f64,
+    /// Насколько пришедшие сработались с подразделением. У новичков ноль, а люди, которых перевели
+    /// вместе, приносят часть своей организованности.
+    pub cohesion: f64,
+}
+
+impl Arrival {
+    /// Прибавляет ещё одну группу, которая пришла в тот же день.
+    pub fn join(&mut self, other: Self) {
+        let count = self.count + other.count;
+        if other.count > 0 {
+            let part = other.count as f64 / count as f64;
+            self.training += (other.training - self.training) * part;
+            self.cohesion += (other.cohesion - self.cohesion) * part;
+            self.count = count;
+        }
+    }
 }
 
 /// Что случилось с подразделением за день.
@@ -191,14 +207,18 @@ impl FormationState {
         }
         change.training_study = trained(&self.training) - mixed;
 
-        let (mut stayed, mut present) = (0, 0);
+        let (mut stayed, mut present, mut brought) = (0, 0, 0.0);
         for (class, places) in &staff.people {
-            let count = people[class.index()];
-            stayed += (count - day.arrived[class.index()].count).clamp(0, *places);
-            present += count.min(*places);
+            let (count, new) = (people[class.index()], &day.arrived[class.index()]);
+            let before = (count - new.count).clamp(0, *places);
+            let after = count.min(*places);
+            stayed += before;
+            present += after;
+            brought += (after - before) as f64 * new.cohesion;
         }
         if present > stayed {
-            change.cohesion_people = self.cohesion * (stayed as f64 / present as f64 - 1.0);
+            let lost = self.cohesion * (stayed as f64 / present as f64 - 1.0);
+            change.cohesion_people = lost + brought / present as f64;
             self.cohesion += change.cohesion_people;
         }
         let gap = (rules.peak_cohesion - self.cohesion).max(0.0);

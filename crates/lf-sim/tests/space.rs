@@ -207,7 +207,7 @@ fn year_of_two_banks() {
     // Оба города на пути линии сначала становятся спорными, затем меняют владельца.
     for site in [BORDER, BRIDGE] {
         let found = events(&days, Subject::Site(site));
-        let kinds: Vec<_> = found.iter().map(|event| event.kind).collect();
+        let kinds: Vec<_> = found.iter().map(|event| event.kind.clone()).collect();
         assert_eq!(
             kinds,
             [

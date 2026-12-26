@@ -6,6 +6,7 @@
 pub mod book;
 pub mod condition;
 pub mod date;
+pub mod directive;
 pub mod geo;
 pub mod history;
 pub mod id;

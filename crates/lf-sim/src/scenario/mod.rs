@@ -4,7 +4,9 @@ mod forces;
 mod parse;
 mod parse_forces;
 
-pub use forces::{Activity, Army, CommandSetup, ForcesSetup, Opening};
+pub use forces::{
+    Activity, Army, CommandSetup, ForcesSetup, NewFormation, Opening, PlannedOrder, Transit,
+};
 pub use lf_world::table::{Confidence, Files, Provenance, closest};
 
 use crate::flow::FlowDef;

@@ -4,6 +4,7 @@
 //! нет, их задаёт сценарий. Связывает всё это с книгами и днём `lf-sim`.
 
 pub mod command;
+pub mod directive;
 pub mod org;
 pub mod state;
 pub mod supply;

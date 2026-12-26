@@ -6,8 +6,11 @@
 use crate::book::BookKind;
 use crate::condition::{Factor, Focus};
 use crate::date::SimDate;
+use crate::directive::{Order, Outcome, Verdict};
 use crate::geo::Side;
-use crate::id::{EpisodeId, EventId, FlowId, FormationId, InputId, SiteId, SpeedId, StateId};
+use crate::id::{
+    DirectiveId, EpisodeId, EventId, FlowId, FormationId, InputId, SiteId, SpeedId, StateId,
+};
 use crate::phase::Phase;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -50,6 +53,15 @@ pub enum CauseRef {
     Speed(SpeedId),
     /// Состояние того же подразделения, о котором событие.
     Factor(Factor),
+    /// Что штаб знал о подразделении, когда решал.
+    Known {
+        about: FormationId,
+        /// На конец какого дня были его данные.
+        day: SimDate,
+        factor: Factor,
+        /// Значение, каким его видел штаб, миллионные доли.
+        value: i64,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -68,7 +80,7 @@ pub struct CauseLink {
     pub weight: i64,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum EventKind {
     FlowStarted,
     FlowStopped,
@@ -86,6 +98,36 @@ pub enum EventKind {
     /// Подразделение выбрало другое главное дело.
     FocusChanged {
         to: Focus,
+    },
+    /// Штаб отдал распоряжение. Предмет события — штаб.
+    DirectiveIssued {
+        id: DirectiveId,
+        recipient: FormationId,
+        order: Order,
+    },
+    /// Исполнитель получил распоряжение и ответил. Предмет — исполнитель.
+    DirectiveAssessed {
+        id: DirectiveId,
+        verdict: Verdict,
+    },
+    /// Предмет — исполнитель.
+    DirectiveFinished {
+        id: DirectiveId,
+        outcome: Outcome,
+    },
+    /// По распоряжению уехали люди и имущество. Предмет — отправитель.
+    CargoSent {
+        id: DirectiveId,
+        to: FormationId,
+        /// Остатки отправителя и насколько они уменьшились.
+        items: Vec<(HoldingRef, i64)>,
+    },
+    /// Груз принят. Предмет — получатель.
+    CargoArrived {
+        id: DirectiveId,
+        from: FormationId,
+        /// Остатки получателя и насколько они выросли.
+        items: Vec<(HoldingRef, i64)>,
     },
 }
 
@@ -105,6 +147,8 @@ pub enum EpisodeKind {
     AccountDeficit,
     /// Поток исполнен не полностью.
     FlowShortfall,
+    /// Штаб не успевает прочитать сводки и разобрать распоряжения.
+    Overload,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

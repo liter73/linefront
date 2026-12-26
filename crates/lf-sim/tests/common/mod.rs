@@ -31,6 +31,26 @@ pub fn scenario_files(name: &str) -> Files {
         .collect()
 }
 
+/// Убирает из главного файла раздел о командовании: войска живут без распоряжений.
+pub fn without_command(files: &mut Files) {
+    let main = files.get_mut("scenario.toml").unwrap();
+    let text = String::from_utf8(main.clone()).unwrap();
+    let start = text.find("[forces.command]\n").unwrap();
+    let length = text[start..].find("\n\n").unwrap();
+    *main = (text[..start].to_owned() + &text[start + length..]).into_bytes();
+}
+
+/// Добавляет таблицу распоряжений и запись о её источнике.
+pub fn with_orders(files: &mut Files, rows: &str) {
+    let columns = "date,issuer,recipient,order,target,until,items,name,kind,establishment,origin";
+    let table = format!("{columns}\n{rows}\n");
+    files.insert("forces_orders.csv".to_owned(), table.into_bytes());
+    let source = "\n[[table]]\nfile = \"forces_orders.csv\"\nsource = \"тест\"\n\
+                  as_of = \"2026-12-26\"\nlicense = \"тест\"\nconfidence = \"assumption\"\n";
+    let main = files.get_mut("scenario.toml").unwrap();
+    main.extend_from_slice(source.as_bytes());
+}
+
 pub fn info(key: &str) -> AssetInfo {
     AssetInfo {
         key: key.to_owned(),

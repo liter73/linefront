@@ -2,7 +2,7 @@
 
 mod common;
 
-use common::{day, scenario_files};
+use common::{day, scenario_files, without_command};
 use lf_core::book::BookKind;
 use lf_core::id::FormationId;
 use lf_military::command::{Count, Known};
@@ -125,7 +125,8 @@ fn desks_resume_from_sections() {
 /// Если сценарий не описывает командование, штабы ничего не узнают, а войска считаются как раньше.
 #[test]
 fn forces_live_without_command() {
-    let files = two_banks(&[("[forces.command]\nerror = 0.03\nalarm = 0.15\n", "")]);
+    let mut files = two_banks(&[]);
+    without_command(&mut files);
     let mut sim = world(&files);
     run(&mut sim, "2000-01-10");
     assert!(forces(&sim).desk(unit(&sim, "west.c1")).is_none());
@@ -142,6 +143,8 @@ fn wrong_command_numbers_are_refused() {
         ("error = 0.03", "error = -0.1", "error"),
         ("alarm = 0.15", "alarm = 2", "alarm"),
         ("alarm = 0.15", "alert = 0.15", "alert"),
+        ("rested = 0.15", "rested = 0.6", "rested должно быть меньше"),
+        ("transfer_days = 5", "transfer_days = 0", "transfer_days"),
     ] {
         let error = Scenario::from_files(&two_banks(&[(from, to)])).unwrap_err();
         assert!(error.to_string().contains(word), "{error}");

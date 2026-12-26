@@ -111,6 +111,7 @@ fn newcomers_dilute_training() {
     day.arrived[SOLDIER] = Arrival {
         count: 250,
         training: 0.2,
+        cohesion: 0.0,
     };
     live(&mut unit, &strength, &day);
     assert!(close(unit.training[SOLDIER], 0.68));
@@ -138,6 +139,7 @@ fn newcomers_who_leave_at_once_spoil_nothing() {
         day.arrived[SOLDIER] = Arrival {
             count: arrived,
             training: 0.2,
+            cohesion: 0.0,
         };
         unit.step(&rules(), &staff(), &strength, &day, 0.8);
         assert!(close(unit.training[SOLDIER], 0.2), "{unit:?}");
@@ -410,6 +412,7 @@ fn empty_formation_is_fine() {
     day.arrived[SOLDIER] = Arrival {
         count: 900,
         training: 0.2,
+        cohesion: 0.0,
     };
     let first = Strength {
         people: vec![0, 900],
@@ -467,6 +470,7 @@ proptest! {
                 .map(|((count, training), people)| Arrival {
                     count: (*count).min(people),
                     training: *training,
+                    cohesion: 1.0 - *training,
                 })
                 .collect(),
             fed: fed.iter().map(|(used, need)| ((*used).min(*need), *need)).collect(),
@@ -487,4 +491,55 @@ proptest! {
         prop_assert!(gap(Factor::Cohesion, change.cohesion_people + change.cohesion_bond) < 1e-12);
         prop_assert!(gap(Factor::Freshness, change.strain + change.rest) < 1e-12);
     }
+}
+
+/// Люди, которых перевели вместе, сохраняют часть организованности, а новички по одному нет.
+#[test]
+fn people_moved_together_keep_their_bond() {
+    let together = |cohesion| {
+        let mut unit = state(0.8, 0.8);
+        let mut day = quiet();
+        day.arrived[SOLDIER] = Arrival {
+            count: 300,
+            training: 0.8,
+            cohesion,
+        };
+        live(&mut unit, &full(), &day)
+    };
+    // На 700 прежних приходится 300 пришедших.
+    assert!(close(together(0.0).cohesion_people, 0.8 * 0.7 - 0.8));
+    let expected = 0.8 * 0.7 + 0.5 * 0.3 - 0.8;
+    assert!(close(together(0.5).cohesion_people, expected));
+
+    // Новое подразделение целиком состоит из пришедших.
+    let mut unit = state(0.0, 0.0);
+    let mut day = quiet();
+    for (arrival, count) in day.arrived.iter_mut().zip([100, 900]) {
+        *arrival = Arrival {
+            count,
+            training: 0.6,
+            cohesion: 0.5,
+        };
+    }
+    let change = live(&mut unit, &full(), &day);
+    assert!(close(change.cohesion_people, 0.5));
+    assert!(close(change.training_people, 0.6));
+}
+
+/// Две группы, пришедшие в один день, считаются как одна со средними подготовкой и
+/// организованностью.
+#[test]
+fn groups_join_by_their_size() {
+    let group = |count, training, cohesion| Arrival {
+        count,
+        training,
+        cohesion,
+    };
+    let mut all = Arrival::default();
+    all.join(group(100, 0.2, 0.0));
+    assert_eq!(all, group(100, 0.2, 0.0));
+    all.join(group(300, 0.6, 0.4));
+    assert!(all.count == 400 && close(all.training, 0.5) && close(all.cohesion, 0.3));
+    all.join(Arrival::default());
+    assert_eq!(all.count, 400);
 }

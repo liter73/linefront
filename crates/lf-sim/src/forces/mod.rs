@@ -421,6 +421,7 @@ impl Forces {
         let recruit = |training: &f64| Arrival {
             count: 0,
             training: *training,
+            cohesion: 0.0,
         };
         let mut day = Day {
             arrived: self.rules.recruits.iter().map(recruit).collect(),

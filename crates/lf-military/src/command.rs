@@ -7,12 +7,17 @@
 use crate::org::Establishment;
 use crate::state::FormationState;
 use crate::supply::Strength;
+use lf_core::condition::Factor;
 use lf_core::date::SimDate;
-use lf_core::id::{FormationId, Id};
+use lf_core::directive::Item;
+use lf_core::id::{EquipmentId, EventId, FormationId, Id, PersonClassId};
 use lf_core::rng::Stream;
 use serde::{Deserialize, Serialize};
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
+
+/// Столько дней без спешки нужно, чтобы перегрузка считалась законченной.
+const CALM_DAYS: u32 = 7;
 
 /// Числа модели. Приходят из сценария.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -21,6 +26,23 @@ pub struct CommandRules {
     pub error: f64,
     /// Насколько хуже должно стать подчинённому, чтобы его сводку прочли вне очереди.
     pub alarm: f64,
+    /// Какую нехватку, в долях штата, штаб ещё терпит. Меньшую часть нужного он и не отправляет.
+    pub gap: f64,
+    /// Доля штата, с которой подразделение боеспособно: ниже неё оно своих не отдаёт и с отдыха не
+    /// возвращается.
+    pub floor: f64,
+    /// При какой усталости штаб выводит на отдых и при какой отдых закончен.
+    pub tired: f64,
+    pub rested: f64,
+    /// При какой обеспеченности штаб снабжает раньше других и при какой это больше не нужно.
+    pub hungry: f64,
+    pub fed: f64,
+    /// Какую часть организованности сохраняют люди, которых переводят вместе.
+    pub kept: f64,
+    /// Сколько дней едут люди и техника, если исполнителю хватает командиров.
+    pub transfer_days: u32,
+    /// Дольше этого не длятся ни отдых, ни снабжение вне очереди, ни сбор нового подразделения.
+    pub patience_days: u32,
 }
 
 /// Сколько есть и сколько положено.
@@ -70,7 +92,15 @@ pub struct Desk {
     inbox: BTreeMap<FormationId, Letter>,
     /// Последнее прочитанное о каждом подчинённом.
     picture: BTreeMap<FormationId, Known>,
-    overload: f64,
+    /// Сколько распоряжений ждёт работы: своё нужно написать, полученное разобрать.
+    busy: u32,
+    /// Запись журнала о последнем из них.
+    task: Option<EventId>,
+    /// Сколько дел было в последний день, сколько из них не сделано и сколько дней подряд штаб
+    /// успевает всё.
+    work: u32,
+    left: u32,
+    calm: u32,
 }
 
 /// Доля занятого от положенного.
@@ -98,9 +128,32 @@ fn deviation(noise: &mut Stream) -> f64 {
 
 impl CommandRules {
     pub fn validate(&self) -> Result<(), String> {
-        for (name, value) in [("error", self.error), ("alarm", self.alarm)] {
+        let shares = [
+            ("error", self.error),
+            ("alarm", self.alarm),
+            ("gap", self.gap),
+            ("floor", self.floor),
+            ("tired", self.tired),
+            ("rested", self.rested),
+            ("hungry", self.hungry),
+            ("fed", self.fed),
+            ("kept", self.kept),
+        ];
+        for (name, value) in shares {
             if !(0.0..=1.0).contains(&value) {
                 return Err(format!("{name} = {value}: нужно число от 0 до 1"));
+            }
+        }
+        // Иначе распоряжение заканчивалось бы в день, когда его отдали.
+        if self.rested >= self.tired || self.hungry >= self.fed {
+            return Err("rested должно быть меньше tired, а hungry меньше fed".to_owned());
+        }
+        for (name, days) in [
+            ("transfer_days", self.transfer_days),
+            ("patience_days", self.patience_days),
+        ] {
+            if !(1..=1000).contains(&days) {
+                return Err(format!("{name} = {days}: нужно от 1 до 1000 дней"));
             }
         }
         Ok(())
@@ -142,14 +195,47 @@ impl Report {
         report
     }
 
-    /// Доли занятых мест, техники, обеспеченность и запас сил.
-    fn condition(&self) -> [f64; 4] {
+    /// Условия готовности, о которых сообщает сводка: доли занятых мест и техники, обеспеченность
+    /// и запас сил.
+    fn condition(&self) -> [(Factor, f64); 4] {
         [
-            share(&self.people),
-            share(&self.machines),
-            self.supply,
-            1.0 - self.load,
+            (Factor::People, share(&self.people)),
+            (Factor::Equipment, share(&self.machines)),
+            (Factor::Supply, self.supply),
+            (Factor::Freshness, 1.0 - self.load),
         ]
+    }
+
+    /// Доля занятых мест.
+    pub fn manning(&self) -> f64 {
+        share(&self.people)
+    }
+
+    /// Прибавляет то, что подразделение уже отправило подчинённым, но в их сводках ещё не видно.
+    pub fn add(&mut self, item: Item, count: i64) {
+        let row = match item {
+            Item::People(class) => self.people.get_mut(class.index()),
+            Item::Equipment(class) => self.machines.get_mut(class.index()),
+        };
+        if let Some(row) = row {
+            row.have += count;
+        }
+    }
+
+    pub fn count(&self, item: Item) -> Count {
+        let count = match item {
+            Item::People(class) => self.people.get(class.index()),
+            Item::Equipment(class) => self.machines.get(class.index()),
+        };
+        count.copied().unwrap_or_default()
+    }
+
+    /// Всё, что бывает в сводке.
+    pub fn items(&self) -> impl Iterator<Item = Item> + use<> {
+        let people =
+            (0..self.people.len()).map(|index| Item::People(PersonClassId::from_index(index)));
+        let machines = 0..self.machines.len();
+        people.chain(machines.map(|index| Item::Equipment(EquipmentId::from_index(index))))
     }
 
     /// Сводка, какой её понял штаб: каждое число сдвинуто на свою случайную ошибку.
@@ -169,6 +255,13 @@ impl Known {
     pub fn error(&self, rules: &CommandRules, date: SimDate) -> f64 {
         rules.error(self.overload, date.days() - self.report.day.days())
     }
+
+    /// Каким штаб видел это условие.
+    pub fn value(&self, factor: Factor) -> f64 {
+        let mut condition = self.report.condition().into_iter();
+        let found = condition.find(|(other, _)| *other == factor);
+        found.map_or(0.0, |(_, value)| value)
+    }
 }
 
 impl Desk {
@@ -176,9 +269,35 @@ impl Desk {
         self.picture.get(&id)
     }
 
-    /// Какую часть работы штаб вчера не успел сделать.
+    /// Все подчинённые, о которых штаб что-то знает.
+    pub fn picture(&self) -> impl Iterator<Item = (FormationId, &Known)> {
+        self.picture.iter().map(|(id, known)| (*id, known))
+    }
+
+    /// Какую часть работы штаб не успел сделать в последний день.
     pub fn overload(&self) -> f64 {
-        self.overload
+        f64::from(self.left) / f64::from(self.work.max(1))
+    }
+
+    /// Сколько дел осталось несделанными.
+    pub fn left(&self) -> u32 {
+        self.left
+    }
+
+    /// Успевает ли штаб всё уже неделю.
+    pub fn is_calm(&self) -> bool {
+        self.calm >= CALM_DAYS
+    }
+
+    /// Запись журнала о последнем распоряжении, над которым штаб работал.
+    pub fn task(&self) -> Option<EventId> {
+        self.task
+    }
+
+    /// Сколько дней самым старым данным, по которым штаб судит о подчинённых.
+    pub fn age(&self, date: SimDate) -> i32 {
+        let days = self.picture.values().map(|known| known.report.day);
+        days.min().map_or(0, |day| date.days() - day.days())
     }
 
     /// Подходит ли стол к миру, в котором столько подразделений, видов людей и классов техники.
@@ -199,8 +318,15 @@ impl Desk {
         self.road.push((arrives, report));
     }
 
-    /// Рабочий день: штаб разбирает дошедшие сводки, пока хватает `capacity`. Сначала читает о
-    /// тех, о ком ничего не знает или кому стало резко хуже, потом о тех, кто ждёт дольше всех.
+    /// Прибавляет работу над распоряжением. Штаб сделает её раньше, чем возьмётся за сводки.
+    pub fn engage(&mut self, event: EventId) {
+        self.busy += 1;
+        self.task = Some(event);
+    }
+
+    /// Рабочий день: штаб разбирает распоряжения и дошедшие сводки, пока хватает `capacity`.
+    /// Сначала читает о тех, о ком ничего не знает или кому стало резко хуже, потом о тех, кто ждёт
+    /// дольше всех.
     ///
     /// `noise` даёт для каждого подчинённого свой поток случайных чисел этого дня.
     pub fn read(
@@ -225,20 +351,25 @@ impl Desk {
         };
         let mut queue: Vec<_> = self.inbox.iter().map(place).collect();
         queue.sort_unstable();
-        let read = queue.len().min(capacity as usize);
-        self.overload = if queue.is_empty() {
-            0.0
+        let letters = u32::try_from(queue.len()).unwrap_or(u32::MAX);
+        self.work = self.busy.saturating_add(letters);
+        self.left = self.work.saturating_sub(capacity);
+        self.calm = if self.left > 0 {
+            0
         } else {
-            (queue.len() - read) as f64 / queue.len() as f64
+            self.calm.saturating_add(1)
         };
+        let time = capacity.saturating_sub(self.busy);
+        self.busy = self.busy.saturating_sub(capacity);
+        let (read, overload) = (letters.min(time) as usize, self.overload());
         for (_, _, id) in &queue[..read] {
             let Some(Letter { report, .. }) = self.inbox.remove(id) else {
                 continue;
             };
-            let error = rules.error(self.overload, date.days() - report.day.days());
+            let error = rules.error(overload, date.days() - report.day.days());
             let known = Known {
                 report: report.blurred(error, &mut noise(*id)),
-                overload: self.overload,
+                overload,
             };
             self.picture.insert(*id, known);
         }
@@ -252,10 +383,8 @@ impl Desk {
         };
         let alarm = rules.alarm.max(2.0 * known.error(rules, date));
         let (before, now) = (known.report.condition(), letter.report.condition());
-        before
-            .iter()
-            .zip(now)
-            .any(|(before, now)| before - now > alarm)
+        let mut pairs = before.iter().zip(now);
+        pairs.any(|((_, before), (_, now))| before - now > alarm)
     }
 
     /// Сводка штаба для вышестоящего: `own` о нём самом и всё, что он знает о подчинённых.
