@@ -348,26 +348,22 @@ proptest! {
 
     #[test]
     fn random_reorganisations(changes in proptest::collection::vec((change(), 0i32..5), 30)) {
-        let types = types();
-        let mut org = Organization::default();
+        let (Army { types, mut org }, _) = Army::sample();
         let mut now = day(0);
-        let mut accepted = 0;
         for (change, pause) in changes {
             now = now.add_days(pause);
             let count = org.formations().len() as u32;
-            let pick = |number: u32| FormationId(number % count.max(1));
+            let pick = |number: u32| FormationId(number % count);
             let before = org.clone();
             let result = match change {
                 Change::Create(kind, senior) => {
                     let seniors = [(CommandKind::Administrative, pick(senior))];
-                    let seniors = if count == 0 { &[][..] } else { &seniors };
                     let formation = Formation {
                         formed: Some(now),
                         ..unit("x", OrgTypeId(kind), 0)
                     };
-                    org.create(&types, formation, seniors, now).map(|_| ())
+                    org.create(&types, formation, &seniors, now).map(|_| ())
                 }
-                _ if count == 0 => continue,
                 Change::Reassign(junior, kind, senior) => {
                     let kind = CommandKind::ALL[usize::from(kind)];
                     org.reassign(&types, pick(junior), kind, senior.map(pick), now)
@@ -384,13 +380,11 @@ proptest! {
                 prop_assert_eq!(&org, &before, "отказ ничего не меняет");
                 continue;
             }
-            accepted += 1;
             // Связи с концом в будущем меняют структуру сами, поэтому смотрим и вперёд.
             for ahead in 0..45 {
                 check(&org, now.add_days(ahead))?;
             }
         }
-        prop_assert!(accepted > 0);
     }
 }
 

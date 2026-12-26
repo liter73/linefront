@@ -59,6 +59,7 @@ pub fn empty(start: &str) -> Scenario {
         money: Default::default(),
         people: Default::default(),
         world: None,
+        forces: None,
     }
 }
 

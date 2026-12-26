@@ -145,6 +145,30 @@ amount!(
     People,
     0
 );
+amount!(
+    /// Доля, миллионные. Целое число одинаково на любой машине и не теряет единиц в `Carry`.
+    Share,
+    6
+);
+
+impl Share {
+    pub const ONE: Self = Self(1_000_000);
+}
+
+impl Qty {
+    const ONE: i64 = 10i64.pow(Self::DECIMALS);
+
+    /// Целое число единиц: машины, штуки.
+    pub fn whole(count: i64) -> Result<Self, NumError> {
+        let raw = count.checked_mul(Self::ONE).ok_or(NumError::Overflow)?;
+        Ok(Self(raw))
+    }
+
+    /// Сколько здесь целых единиц.
+    pub fn units(self) -> i64 {
+        self.0 / Self::ONE
+    }
+}
 
 /// Делит `total` пропорционально весам методом наибольших остатков.
 ///

@@ -1,7 +1,10 @@
 //! Сценарий: описание начального мира. После проверки ссылки внутри него всегда верны.
 
+mod forces;
 mod parse;
+mod parse_forces;
 
+pub use forces::{Activity, Army, ForcesSetup, Opening};
 pub use lf_world::table::{Confidence, Files, Provenance, closest};
 
 use crate::flow::FlowDef;
@@ -53,9 +56,11 @@ pub struct Scenario {
     pub goods: BookSetup<GoodId>,
     pub money: BookSetup<CurrencyId>,
     pub people: BookSetup<PersonClassId>,
-    /// Карта. У мира без географии её нет. Поле стоит последним: так переход со старой версии
-    /// раздела дописывает его в конец.
+    /// Карта. У мира без географии её нет.
     pub world: Option<World>,
+    /// Войска. Новые части сценария стоят последними: так переход со старой версии раздела
+    /// дописывает их в конец.
+    pub forces: Option<ForcesSetup>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -64,6 +69,8 @@ pub enum ScenarioError {
     Table(#[from] TableError),
     #[error("карта: {0}")]
     World(String),
+    #[error("войска: {0}")]
+    Forces(String),
     #[error("{book}: {message}")]
     Rule { book: BookKind, message: String },
     #[error("начальные остатки: {0}")]
@@ -73,12 +80,18 @@ pub enum ScenarioError {
 impl Scenario {
     /// Имя раздела, под которым сценарий хранится в файле сохранения.
     pub const SECTION: &'static str = "scenario";
-    const VERSION: u32 = 2;
+    const VERSION: u32 = 3;
+    /// Так записано отсутствие необязательной части.
+    const ABSENT: u8 = 0;
 
     /// Переход раздела с версии 1: карты в ней не было.
     pub fn upgrade_from_1(bytes: &[u8]) -> Result<Vec<u8>, String> {
-        const NO_WORLD: u8 = 0;
-        Ok([bytes, &[NO_WORLD]].concat())
+        Ok([bytes, &[Self::ABSENT]].concat())
+    }
+
+    /// Переход раздела с версии 2: в ней не было войск.
+    pub fn upgrade_from_2(bytes: &[u8]) -> Result<Vec<u8>, String> {
+        Ok([bytes, &[Self::ABSENT]].concat())
     }
 
     pub fn to_section(&self) -> Section {
@@ -111,7 +124,11 @@ impl Scenario {
         self.world
             .iter()
             .try_for_each(World::validate)
-            .map_err(ScenarioError::World)
+            .map_err(ScenarioError::World)?;
+        self.forces
+            .iter()
+            .try_for_each(|forces| forces.validate(self))
+            .map_err(ScenarioError::Forces)
     }
 }
 

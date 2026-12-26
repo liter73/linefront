@@ -1,0 +1,10 @@
+good,by,rest,active
+food,thousand,2,2
+fuel,tank,0.01,0.25
+fuel,carrier,0.005,0.08
+fuel,gun,0.002,0.03
+fuel,truck,0.005,0.05
+ammo,thousand,0,1
+ammo,tank,0,0.4
+ammo,carrier,0,0.1
+ammo,gun,0,1

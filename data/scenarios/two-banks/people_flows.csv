@@ -1,0 +1,8 @@
+key,name,from,to,asset,amount,per,people,starts,stops,priority,jitter
+west.officers,Новые офицеры Запада,west.people,west.hq,officer,20,month,,,,,
+west.sergeants,Новые сержанты Запада,west.people,west.hq,sergeant,80,month,,,,,
+west.contracts,Новые контрактники Запада,west.people,west.hq,contract,500,month,,,,,
+east.officers,Новые офицеры Востока,east.people,east.hq,officer,20,month,,,,,
+east.sergeants,Новые сержанты Востока,east.people,east.hq,sergeant,40,month,,,,,
+east.contracts,Новые контрактники Востока,east.people,east.hq,contract,240,month,,,,,
+east.conscripts,Призыв на Востоке,east.people,east.hq,conscript,600,month,,,,,

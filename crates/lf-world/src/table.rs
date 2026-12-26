@@ -207,11 +207,8 @@ impl Row<'_> {
     }
 }
 
-pub(crate) fn lookup<I: Copy>(
-    what: &str,
-    key: &str,
-    known: &BTreeMap<String, I>,
-) -> Result<I, String> {
+/// Ищет ключ и подсказывает похожий, если его нет.
+pub fn lookup<I: Copy>(what: &str, key: &str, known: &BTreeMap<String, I>) -> Result<I, String> {
     known.get(key).copied().ok_or_else(|| {
         let hint = closest(key, known.keys().map(String::as_str))
             .map_or_else(String::new, |near| format!(", возможно, «{near}»"));
@@ -304,6 +301,14 @@ impl<'a> Loader<'a> {
                     .map_err(|e| shape_error(file, index, format!("не читается: {e}")))
             })
             .collect()
+    }
+
+    /// Требует указать происхождение чисел, которые записаны в самом главном файле.
+    pub fn numbers(&mut self) -> Result<(), TableError> {
+        if let Some(entry) = self.take(MAIN)? {
+            self.accept(entry, 0)?;
+        }
+        Ok(())
     }
 
     /// Двоичный файл целиком. `rows` в сведениях о нём равно нулю.

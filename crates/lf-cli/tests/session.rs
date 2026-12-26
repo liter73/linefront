@@ -434,6 +434,7 @@ fn a_stage_2_file_opens_and_goes_on() {
     let start = session.file.start().unwrap();
     assert_eq!(session.sim.date(), start.add_days(20));
     assert!(session.sim.space().is_some());
+    assert!(session.scenario.forces.is_none());
     session.advance(30).unwrap();
     let session = Session::open(&path).unwrap();
     session.check().unwrap();

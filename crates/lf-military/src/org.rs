@@ -195,6 +195,15 @@ impl Organization {
         &self.links[id.index()]
     }
 
+    /// Все ссылки внутри структуры ведут на существующие подразделения. У структуры, прочитанной
+    /// из файла, это нужно проверить до первого обращения.
+    pub fn is_whole(&self) -> bool {
+        let known = |id: &FormationId| id.index() < self.formations.len();
+        let origins = self.formations.iter().flat_map(|(_, row)| &row.origin);
+        let seniors = self.links.iter().flatten().map(|link| &link.senior);
+        self.links.len() == self.formations.len() && origins.chain(seniors).all(known)
+    }
+
     pub fn exists(&self, id: FormationId, date: SimDate) -> bool {
         let formation = &self.formations[id];
         formation.formed.is_none_or(|first| first <= date)
@@ -217,6 +226,7 @@ impl Organization {
             chief: Vec::with_capacity(count),
             supplier: Vec::with_capacity(count),
             juniors: vec![Vec::new(); count],
+            supplied: vec![Vec::new(); count],
         };
         for (id, _) in self.formations.iter() {
             let chief = self.senior(id, CommandKind::COMMAND, date);
@@ -226,6 +236,9 @@ impl Organization {
             structure.present.push(self.exists(id, date));
             structure.chief.push(chief);
             let supplier = self.senior(id, CommandKind::SUPPLY, date);
+            if let Some(supplier) = supplier {
+                structure.supplied[supplier.index()].push(id);
+            }
             structure.supplier.push(supplier);
         }
         structure
@@ -514,6 +527,7 @@ pub struct Structure {
     chief: Vec<Option<FormationId>>,
     supplier: Vec<Option<FormationId>>,
     juniors: Vec<Vec<FormationId>>,
+    supplied: Vec<Vec<FormationId>>,
 }
 
 impl Structure {
@@ -532,18 +546,37 @@ impl Structure {
         &self.juniors[id.index()]
     }
 
-    /// Все подразделения сверху вниз: глубина и номер.
+    /// Кого снабжает.
+    pub fn supplied(&self, id: FormationId) -> &[FormationId] {
+        &self.supplied[id.index()]
+    }
+
+    /// Все подразделения сверху вниз по командованию: глубина и номер.
     pub fn tree(&self) -> Vec<(usize, FormationId)> {
-        let ids = (0..self.chief.len()).map(FormationId::from_index);
-        let roots = ids.filter(|id| self.present[id.index()] && self.chief(*id).is_none());
+        self.walk(&self.chief, &self.juniors)
+    }
+
+    /// Все подразделения по снабжению: снабжающий всегда раньше тех, кого снабжает.
+    pub fn supply_chain(&self) -> Vec<FormationId> {
+        let chain = self.walk(&self.supplier, &self.supplied).into_iter();
+        chain.map(|(_, id)| id).collect()
+    }
+
+    fn walk(
+        &self,
+        above: &[Option<FormationId>],
+        below: &[Vec<FormationId>],
+    ) -> Vec<(usize, FormationId)> {
+        let top = |index: &usize| self.present[*index] && above[*index].is_none();
+        let roots = (0..above.len()).filter(top).map(FormationId::from_index);
         let mut stack: Vec<_> = roots.map(|id| (0, id)).collect();
         stack.reverse();
-        let mut tree = Vec::new();
+        let mut walk = Vec::new();
         while let Some((depth, id)) = stack.pop() {
-            tree.push((depth, id));
-            let juniors = self.juniors(id).iter().rev();
-            stack.extend(juniors.map(|junior| (depth + 1, *junior)));
+            walk.push((depth, id));
+            let next = below[id.index()].iter().rev();
+            stack.extend(next.map(|junior| (depth + 1, *junior)));
         }
-        tree
+        walk
     }
 }

@@ -1,0 +1,7 @@
+key,name,from,to,asset,amount,per,people,starts,stops,priority,jitter
+west.food,Продовольствие войскам Запада,west.supplier,west.hq,food,150,day,,,,,
+west.fuel,Топливо войскам Запада,west.supplier,west.hq,fuel,400,day,,,,,
+west.ammo,Боеприпасы войскам Запада,west.supplier,west.hq,ammo,600,day,,,,,
+east.food,Продовольствие войскам Востока,east.supplier,east.hq,food,120,day,,,,,
+east.fuel,Топливо войскам Востока,east.supplier,east.hq,fuel,400,day,,,,,
+east.ammo,Боеприпасы войскам Востока,east.supplier,east.hq,ammo,600,day,,,,,
