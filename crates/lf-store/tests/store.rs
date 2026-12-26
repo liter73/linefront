@@ -79,6 +79,7 @@ fn record(date: SimDate) -> DayRecord {
         events: Vec::new(),
         closed: Vec::new(),
         row: row(date),
+        added: Vec::new(),
         frame: Some(picture(date.add_days(-1)).changes(&picture(date))),
     }
 }
@@ -170,6 +171,60 @@ fn series_survive_reopening_inside_a_block() {
     // Контрольные состояния: начальное и последнее. Четыре записи между ними пришлись на середину
     // блоков истории и больше не нужны.
     assert_eq!(file.check().unwrap(), 2);
+}
+
+/// Ряды, которые появились на 17-й и на 35-й день: сколько их стало всего.
+const GROWTH: [(i32, usize); 2] = [(17, SERIES + 5), (35, SERIES + 305)];
+
+fn growing_record(date: SimDate) -> DayRecord {
+    let day = date.days() - start().days();
+    let count = |day: i32| {
+        let grown = GROWTH.iter().rev().find(|(since, _)| *since <= day);
+        grown.map_or(SERIES, |(_, count)| *count)
+    };
+    DayRecord {
+        row: (0..count(day)).map(|index| value(date, index)).collect(),
+        added: (count(day - 1)..count(day)).map(key).collect(),
+        ..record(date)
+    }
+}
+
+#[test]
+fn series_can_start_later() {
+    let (_folder, path) = temp();
+    let mut file = create(&path, false).unwrap();
+    // Файл закрывают и открывают посреди блока, до и после появления рядов.
+    for days in [10, 9, 14, 3, 40] {
+        let mut date = file.date();
+        for _ in 0..days {
+            date = date.next();
+            file.push_day(&growing_record(date)).unwrap();
+        }
+        save(&mut file, date, Vec::new());
+        drop(file);
+        file = SaveFile::open(&path).unwrap();
+    }
+    let end = file.date();
+    assert_eq!(end, start().add_days(76));
+    let first_day = |index: usize| match index {
+        ..SERIES => 0,
+        _ if index < GROWTH[0].1 => GROWTH[0].0,
+        _ => GROWTH[1].0,
+    };
+    for index in [0, 299, 300, 304, 305, 560, 561, 604] {
+        assert_series(&file, index, start().add_days(first_day(index)), end);
+        let all = file.series(key(index), start(), end).unwrap();
+        assert_eq!(all[0].0, start().add_days(first_day(index)), "ряд {index}");
+    }
+    for day in [0, 16, 17, 34, 35, 76] {
+        let date = start().add_days(day);
+        let values = file.values((0..606).map(key), date).unwrap();
+        for (index, found) in values.into_iter().enumerate() {
+            let known = index < 605 && first_day(index) <= day;
+            assert_eq!(found, known.then(|| value(date, index)), "{index} {day}");
+        }
+    }
+    assert!(file.check().is_ok());
 }
 
 #[test]
@@ -472,7 +527,7 @@ fn a_format_1_file_is_upgraded_once() {
         advance(&mut file, days);
         file.check().unwrap();
     }
-    assert_eq!(version(), 2);
+    assert_eq!(version(), 3);
 }
 
 #[test]

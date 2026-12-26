@@ -49,6 +49,7 @@ pub fn phase_of(kind: PostingKind) -> Phase {
         PostingKind::Import | PostingKind::Export => Phase::Open,
         PostingKind::Transfer => Phase::Logistics,
         PostingKind::Consume => Phase::Consumption,
+        PostingKind::Transform => Phase::State,
     }
 }
 

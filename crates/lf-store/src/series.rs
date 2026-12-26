@@ -2,6 +2,9 @@
 //!
 //! Ряды собраны в группы по 256, дни — в блоки по 30. Внутри блока первый день хранится целиком,
 //! следующие — разностями, затем всё сжимается zstd. Неизменный ряд почти не занимает места.
+//!
+//! Ряды, которые появились посреди счёта, занимают новые группы. Первый день такой группы может
+//! быть позже начала блока, уже записанные блоки не меняются.
 
 use crate::StoreError;
 use rayon::prelude::*;
@@ -21,67 +24,115 @@ pub fn block_start(day: i32) -> i32 {
 #[derive(Debug, Clone)]
 pub struct OpenBlock {
     pub start: i32,
+    /// Последний принятый день.
+    pub end: i32,
+    groups: Vec<Group>,
+}
+
+/// До 256 рядов, которые начались в один день.
+#[derive(Debug, Clone)]
+struct Group {
+    first: i32,
+    last: Vec<i64>,
+    bytes: Vec<u8>,
+}
+
+/// Группа в том виде, в каком она лежит в файле.
+pub struct PackedGroup {
     pub first: i32,
     pub days: i32,
-    last: Vec<i64>,
-    groups: Vec<Vec<u8>>,
+    pub data: Vec<u8>,
 }
 
 impl OpenBlock {
-    pub fn new(day: i32, count: usize) -> Self {
+    /// Блок без рядов, первым принятым днём будет `day`.
+    pub fn new(day: i32) -> Self {
         Self {
             start: block_start(day),
-            first: day,
-            days: 0,
-            last: vec![0; count],
-            groups: vec![Vec::new(); count.div_ceil(GROUP)],
+            end: day - 1,
+            groups: Vec::new(),
         }
     }
 
-    /// Продолжает блок, прочитанный из файла.
-    pub fn resume(
-        start: i32,
-        first: i32,
-        days: i32,
-        packed: &[Vec<u8>],
-    ) -> Result<Self, StoreError> {
-        let mut last = Vec::new();
-        let mut groups = Vec::with_capacity(packed.len());
-        for group in packed {
-            let bytes = unpack(group)?;
-            let rows = decode(&bytes, days)?;
-            last.extend(rows.last().into_iter().flatten().copied());
-            groups.push(bytes);
-        }
-        Ok(Self {
-            start,
+    /// Продолжает блок, который в файле закончился днём `end`.
+    pub fn resume(end: i32, packed: &[PackedGroup]) -> Result<Self, StoreError> {
+        let start = block_start(end);
+        let resume = |group: &PackedGroup| {
+            let bytes = unpack(&group.data)?;
+            let last = decode(&bytes, group.days)?.pop().ok_or_else(damaged)?;
+            let first = group.first;
+            let fits = first >= start && first + group.days - 1 == end && last.len() <= GROUP;
+            fits.then_some(Group { first, last, bytes })
+                .ok_or_else(damaged)
+        };
+        let groups = packed.iter().map(resume).collect::<Result<_, _>>()?;
+        Ok(Self { start, end, groups })
+    }
+
+    /// Следующий блок с теми же рядами.
+    pub fn next(&self) -> Self {
+        let first = self.end + 1;
+        let empty = |group: &Group| Group {
             first,
-            days,
-            last,
-            groups,
-        })
+            last: vec![0; group.last.len()],
+            bytes: Vec::new(),
+        };
+        Self {
+            start: block_start(first),
+            end: self.end,
+            groups: self.groups.iter().map(empty).collect(),
+        }
+    }
+
+    /// Число рядов.
+    pub fn len(&self) -> usize {
+        self.groups.iter().map(|group| group.last.len()).sum()
+    }
+
+    /// Добавляет ряды, которые начнутся со следующего дня. Возвращает номер первого из них,
+    /// остальные идут подряд.
+    pub fn grow(&mut self, count: usize) -> usize {
+        let id = self.groups.len() * GROUP;
+        let first = self.end + 1;
+        for done in (0..count).step_by(GROUP) {
+            self.groups.push(Group {
+                first,
+                last: vec![0; GROUP.min(count - done)],
+                bytes: Vec::new(),
+            });
+        }
+        id
     }
 
     pub fn push(&mut self, row: &[i64]) {
-        assert_eq!(row.len(), self.last.len(), "число рядов не меняется");
-        for (index, (value, last)) in row.iter().zip(&mut self.last).enumerate() {
-            write_number(&mut self.groups[index / GROUP], value.wrapping_sub(*last));
-            *last = *value;
+        assert_eq!(row.len(), self.len(), "в строке дня по числу на каждый ряд");
+        let mut rest = row;
+        for group in &mut self.groups {
+            let (values, others) = rest.split_at(group.last.len());
+            rest = others;
+            for (value, last) in values.iter().zip(&mut group.last) {
+                write_number(&mut group.bytes, value.wrapping_sub(*last));
+                *last = *value;
+            }
         }
-        self.days += 1;
+        self.end += 1;
     }
 
     /// Сжатые группы. Контрольная сумма внутри каждой не даёт принять искажённые числа за верные.
-    pub fn packed(&self) -> Result<Vec<Vec<u8>>, StoreError> {
+    pub fn packed(&self) -> Result<Vec<PackedGroup>, StoreError> {
         let compressor = || {
             let mut compressor = zstd::bulk::Compressor::new(LEVEL)?;
             compressor.include_checksum(true)?;
             Ok::<_, std::io::Error>(compressor)
         };
         let pack = |compressor: &mut Result<zstd::bulk::Compressor<'_>, std::io::Error>,
-                    bytes: &Vec<u8>| {
+                    group: &Group| {
             match compressor {
-                Ok(compressor) => Ok(compressor.compress(bytes)?),
+                Ok(compressor) => Ok(PackedGroup {
+                    first: group.first,
+                    days: self.end - group.first + 1,
+                    data: compressor.compress(&group.bytes)?,
+                }),
                 Err(error) => Err(StoreError::Io(error.kind().into())),
             }
         };
@@ -171,16 +222,17 @@ mod tests {
             vec![i64::MAX, i64::MIN, 1, -1],
             vec![0, 0, i64::MIN, 5],
         ];
-        let mut block = OpenBlock::new(7, 4);
+        let mut block = OpenBlock::new(7);
+        block.grow(4);
         for row in &rows {
             block.push(row);
         }
         let packed = block.packed().unwrap();
         for offset in 0..4 {
             let expected: Vec<i64> = rows.iter().map(|row| row[offset]).collect();
-            assert_eq!(read_series(&packed[0], 3, offset).unwrap(), expected);
+            assert_eq!(read_series(&packed[0].data, 3, offset).unwrap(), expected);
         }
-        assert!(read_series(&packed[0], 3, 4).is_err());
+        assert!(read_series(&packed[0].data, 3, 4).is_err());
         assert!(read_series(b"garbage", 3, 0).is_err());
     }
 

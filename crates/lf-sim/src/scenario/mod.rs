@@ -197,6 +197,8 @@ impl<A: Asset> BookSetup<A> {
                 PostingKind::Consume => {
                     from == inside && to.is_none() && A::BOOK == BookKind::Goods
                 }
+                // Поток возит один вид актива, превратить его в другой он не может.
+                PostingKind::Transform => false,
             };
             if !fits {
                 return rule(format!(

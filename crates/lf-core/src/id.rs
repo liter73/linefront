@@ -46,6 +46,16 @@ define_id!(
     LinkId,
     /// Источник скорости линии фронта.
     SpeedId,
+    /// Подразделение: от округа до бригады.
+    FormationId,
+    /// Вид организации: какой это уровень и что его штаб вправе решать.
+    OrgTypeId,
+    /// Штат: сколько людей и техники положено подразделению.
+    EstablishmentId,
+    /// Класс техники.
+    EquipmentId,
+    /// Распоряжение штаба.
+    DirectiveId,
 );
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -423,3 +423,20 @@ fn a_stage_1_file_opens_and_goes_on() {
     fresh.advance(130).unwrap();
     assert_eq!(session.sim.hashes(), fresh.sim.hashes());
 }
+
+/// Файл создан программой этапа 2 командами `new --seed 7` и `run --days 20` на карте «Два берега».
+#[test]
+fn a_stage_2_file_opens_and_goes_on() {
+    let (_folder, path) = temp();
+    let old = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/stage-2.linefront");
+    std::fs::copy(old, &path).unwrap();
+    let mut session = Session::open(&path).unwrap();
+    let start = session.file.start().unwrap();
+    assert_eq!(session.sim.date(), start.add_days(20));
+    assert!(session.sim.space().is_some());
+    session.advance(30).unwrap();
+    let session = Session::open(&path).unwrap();
+    session.check().unwrap();
+    let report = session.replay().unwrap();
+    assert_eq!((report.days, report.mismatch), (50, None));
+}

@@ -306,6 +306,7 @@ impl Simulation {
             events,
             closed,
             row,
+            added: Vec::new(),
             frame,
         })
     }
