@@ -6,6 +6,7 @@ import math
 import re
 import unicodedata
 from dataclasses import dataclass, field
+from functools import cache
 from pathlib import Path
 
 import pyarrow.compute as pc
@@ -118,10 +119,12 @@ def settlements(sources: Sources, places: list[dict], borders, keys: Keys) -> li
 
 
 def name_of(place) -> str:
-    """Русское название. В России оно основное: перевод там бывает с ошибками."""
+    """Русское название на февраль 2022 года. В России оно основное: перевод там бывает с ошибками."""
     primary = place["names"]["primary"]
     if primary in COMMUNITIES:
         return COMMUNITIES[primary][0]
+    if former := _former(place):
+        return former["name"]
     name = primary if place["country"] == "RU" else russian(place["names"])
     return NAMES.get(name, name)
 
@@ -130,7 +133,22 @@ def english(place) -> str:
     primary = place["names"]["primary"]
     if primary in COMMUNITIES:
         return COMMUNITIES[primary][1]
+    if former := _former(place):
+        return former["english"]
     return dict(place["names"]["common"] or []).get("en") or primary
+
+
+def _former(place) -> dict | None:
+    """Прежнее название города из `names.csv`, если его переименовали после начала мира."""
+    # Сёла с такими же названиями никто не переименовывал.
+    if place["country"] != "UA" or place["class"] not in TOWNS:
+        return None
+    return _renamed().get(place["names"]["primary"])
+
+
+@cache
+def _renamed() -> dict[str, dict]:
+    return {row["today"]: row for row in _table("names.csv")}
 
 
 def _restore_population(sources, towns):

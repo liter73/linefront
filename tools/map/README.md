@@ -22,7 +22,7 @@ python -m venv .venv
 | `borders.geojson` | `borders.py` | Overture Maps, слой divisions |
 | `held.geojson` | `control.py` | VIINA: пункты, которые обе карты источника относят к российской стороне 23.02.2022 |
 | `water.geojson` | `water.py` | Overture Maps, слой base; Каховское водохранилище из JRC Global Surface Water |
-| `sites.csv` | `places.py` | Overture Maps, слои divisions и base; порты из `ports.csv`, поправки к станциям из `plants.csv` |
+| `sites.csv` | `places.py` | Overture Maps, слои divisions и base; порты из `ports.csv`, поправки к станциям из `plants.csv`, прежние названия городов из `names.csv` |
 | `links.geojson` | `roads.py`, `network.py` | Overture Maps, слой transportation |
 | `relief.png` | `relief.py` | Copernicus DEM GLO-90 |
 
@@ -36,6 +36,7 @@ python -m venv .venv
 - дорога Кальмиусское — Мариуполь, построенная позже, убрана;
 - пути Украины, помеченные закрытыми, считаются действующими;
 - городам, которые опустели, возвращена довоенная численность;
+- одиннадцати городам, переименованным с ноября 2022 года, возвращены прежние названия, список в `names.csv`. Узлы дорог, названные по сёлам, могут носить новое имя;
 - мощность Курской, Белорусской и Запорожской АЭС и Днестровской ГАЭС приведена к началу 2022 года;
 - Счастье и Станица Луганская отданы Киеву: здесь ошибаются обе карты источника.
 
