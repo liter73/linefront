@@ -79,9 +79,9 @@ try {
   }
 
   await page.setViewportSize({ width: 1360, height: 860 });
-  await world(/Украина/, []);
+  await world(/Украина.*Посчитан/, []);
   await save(page, "../docs/pictures/map.webp");
-  await world(/Два берега/, ["90 дней", "30 дней"]);
+  await world(/Два берега.*Посчитан/, ["30 дней"]);
   await save(page, "../docs/pictures/front.webp");
 
   const svg = readFileSync(file("src-tauri/icons/icon.svg"), "utf8");

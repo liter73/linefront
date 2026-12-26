@@ -81,7 +81,7 @@
   </dl>
   {#each guests as state (state.name)}
     <p class="note">
-      {state.name} не воюет, но пустила войска стороны «{map.sides[state.side > 0 ? 0 : 1]}».
+      {state.name} не воюет, но пропускает войска стороны «{map.sides[state.side > 0 ? 0 : 1]}».
     </p>
   {/each}
 </section>
