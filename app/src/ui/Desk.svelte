@@ -65,7 +65,7 @@
       <Scale zoom={view.zoom} />
       <p>
         {#if author}<span>{author}</span>{/if}
-        <button onclick={() => sources.open()}>Источники карты</button>
+        <button onclick={() => sources.open()}>Источники данных</button>
       </p>
     </div>
     {#if world.problem}

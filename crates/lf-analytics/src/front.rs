@@ -1,5 +1,6 @@
 //! Ответ на вопросы «где проходит линия фронта» и «почему она сдвинулась».
 
+use crate::{NoData, known};
 use lf_core::date::SimDate;
 use lf_core::geo::Side;
 use lf_core::history::{Metric, SeriesKey};
@@ -18,12 +19,8 @@ const EDGE: f64 = 0.5;
 pub enum FrontError {
     #[error("в этом мире нет карты, поэтому нет и линии фронта")]
     NoMap,
-    #[error("за {date} данных нет, в файле дни с {first} по {last}")]
-    NoData {
-        date: SimDate,
-        first: SimDate,
-        last: SimDate,
-    },
+    #[error(transparent)]
+    NoData(#[from] NoData),
     #[error("начало периода {from} должно быть раньше его конца {to}")]
     Backwards { from: SimDate, to: SimDate },
     #[error(transparent)]
@@ -73,7 +70,7 @@ pub struct FrontChange {
 /// Почему линия не движется, если двигать её нечему.
 pub fn stillness(world: &World) -> Option<&'static str> {
     world.speeds.is_empty().then_some(
-        "Войск на карте пока нет, поэтому линия стоит на месте. Они появятся на следующих этапах",
+        "Линия стоит на месте, двигать её пока нечему: расчёт противостояния появится на этапе 4",
     )
 }
 
@@ -128,8 +125,8 @@ pub fn change(
     if from >= to {
         return Err(FrontError::Backwards { from, to });
     }
-    known(file, from)?;
-    known(file, to)?;
+    known::<FrontError>(file, from)?;
+    known::<FrontError>(file, to)?;
     let mut gains = Vec::new();
     for (id, _) in world.speeds.iter() {
         let key = SeriesKey {
@@ -169,8 +166,8 @@ pub(crate) fn events(
 
 /// Число дней с `from` по `to`. Ошибка, если каких-то из них в файле нет.
 pub(crate) fn days(file: &SaveFile, from: SimDate, to: SimDate) -> Result<usize, FrontError> {
-    known(file, from)?;
-    known(file, to)?;
+    known::<FrontError>(file, from)?;
+    known::<FrontError>(file, to)?;
     usize::try_from(to.days() - from.days() + 1).map_err(|_| FrontError::Backwards { from, to })
 }
 
@@ -186,16 +183,7 @@ fn holding(control: i64) -> Holding {
     }
 }
 
-fn known(file: &SaveFile, date: SimDate) -> Result<(), FrontError> {
-    let (first, last) = (file.start()?, file.date());
-    if (first..=last).contains(&date) {
-        Ok(())
-    } else {
-        Err(FrontError::NoData { date, first, last })
-    }
-}
-
 fn picture(file: &SaveFile, date: SimDate) -> Result<Picture, FrontError> {
-    known(file, date)?;
+    known::<FrontError>(file, date)?;
     file.picture(date)?.ok_or(FrontError::NoMap)
 }

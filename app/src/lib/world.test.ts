@@ -69,6 +69,64 @@ test("счёт показывает новые дни, пока смотрят �
   }
 });
 
+test("карта отдыхает от счёта столько же, сколько рисовала", async () => {
+  const open = await world(FIRST + 20);
+  // Карта рисует каждый показанный день 100 мс, как на компьютере без видеокарты.
+  const drawings: { from: number; to: number }[] = [];
+  let shown = open.day;
+  const pass = async (ms: number) => {
+    for (; ms > 0; ms--) {
+      await vi.advanceTimersByTimeAsync(1);
+      const now = performance.now();
+      if (open.day !== shown) {
+        shown = open.day;
+        open.drawing = true;
+        drawings.push({ from: now, to: now + 100 });
+      }
+      if (drawings.at(-1)?.to === now) open.drawing = false;
+    }
+  };
+  let counted = Infinity;
+  const started = performance.now();
+  open.count(200).then(() => (counted = performance.now() - started));
+  await pass(1500);
+
+  // Сорок кусков по 20 мс, остальное заняли сами показы.
+  expect(counted).toBeLessThan(40 * 20 + drawings.length * 10 + 1);
+  expect(drawings.length, "линия движется и во время счёта").toBeGreaterThan(3);
+  // Последний день показан сразу, поэтому перед ним отдыха может не быть.
+  drawings.slice(1, -1).forEach(({ from }, i) => expect(from - drawings[i]!.to).toBeGreaterThanOrEqual(100));
+  expect([open.last, open.day.date]).toEqual([FIRST + 220, FIRST + 220]);
+});
+
+test("после долгого движения карты новые дни появляются скоро", async () => {
+  const open = await world(FIRST + 20);
+  open.drawing = true;
+  open.count(2000);
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(open.last).toBeGreaterThan(FIRST + 1000);
+  expect(open.day.date, "пока карта занята, она на прежнем дне").toBe(FIRST + 20);
+  open.drawing = false;
+  await vi.advanceTimersByTimeAsync(1100);
+  expect(open.last - open.day.date).toBeLessThan(60);
+  open.stop();
+});
+
+test("вернувшись к последнему дню, снова видишь счёт", async () => {
+  const open = await world(FIRST + 20);
+  open.drawing = true;
+  open.count(1000);
+  await vi.advanceTimersByTimeAsync(500);
+  open.show(FIRST + 7);
+  await vi.advanceTimersByTimeAsync(500);
+  open.show(open.last);
+  await vi.advanceTimersByTimeAsync(500);
+  open.drawing = false;
+  await vi.advanceTimersByTimeAsync(1100);
+  expect(open.last - open.day.date).toBeLessThan(60);
+  open.stop();
+});
+
 test("после короткой паузы показ идёт с прежней скоростью", async () => {
   const open = await world(FIRST + 300);
   await Promise.all([open.show(FIRST), vi.advanceTimersByTimeAsync(20)]);

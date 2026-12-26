@@ -2,8 +2,9 @@
 //!
 //! `scenario.toml` описывает мир и происхождение остальных файлов. Книги лежат в таблицах
 //! `goods_accounts.csv`, `goods_opening.csv`, `goods_flows.csv` и так же для money и people.
-//! Файлы карты перечислены в `lf_world`.
+//! Файлы карты перечислены в `lf_world`, файлы войск — в `parse_forces.rs`.
 
+use super::parse_forces::{self, ForcesEntry};
 use super::{AssetInfo, BookSetup, Scenario, ScenarioError};
 use crate::flow::{FlowDef, Per};
 use lf_core::book::{Account, AccountKind, Asset, PostingKind};
@@ -31,6 +32,7 @@ struct MainFile {
     theatre: Option<TheatreEntry>,
     #[serde(default)]
     state: Vec<StateEntry>,
+    forces: Option<ForcesEntry>,
     #[serde(default)]
     table: Vec<TableEntry>,
 }
@@ -229,10 +231,6 @@ impl Scenario {
         books.opening("goods", &mut goods)?;
         books.opening("money", &mut money)?;
         books.opening("people", &mut people)?;
-        let crowds = keys(&people.accounts, |a| &a.key);
-        books.flows("goods", &mut goods, &crowds)?;
-        books.flows("money", &mut money, &crowds)?;
-        books.flows("people", &mut people, &crowds)?;
         let world = match main.theatre {
             Some(theatre) => Some(World::read(&theatre, main.state, &mut loader)?),
             None if main.state.is_empty() => None,
@@ -241,6 +239,25 @@ impl Scenario {
                 return Err(file_error(MAIN, message).into());
             }
         };
+        let forces = main
+            .forces
+            .map(|entry| {
+                parse_forces::read(
+                    entry,
+                    world.as_ref(),
+                    start,
+                    &mut goods,
+                    &mut people,
+                    &mut loader,
+                )
+            })
+            .transpose()?;
+        // Потоки читаются последними: они могут вести на счета войск.
+        let mut books = Books(&mut loader);
+        let crowds = keys(&people.accounts, |a| &a.key);
+        books.flows("goods", &mut goods, &crowds)?;
+        books.flows("money", &mut money, &crowds)?;
+        books.flows("people", &mut people, &crowds)?;
         let scenario = Self {
             key: main.key,
             name: main.name,
@@ -250,6 +267,7 @@ impl Scenario {
             money,
             people,
             world,
+            forces,
         };
         scenario.validate()?;
         Ok(scenario)

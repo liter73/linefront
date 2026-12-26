@@ -5,6 +5,9 @@ import { sentence } from "./format";
 
 export const SPEEDS = [1, 3, 10, 30] as const;
 
+/** Дольше этого карта не отдыхает: рисовать долго она могла и потому, что её двигал человек. */
+const LONGEST_REST = 1000;
+
 const sleep = (ms: number) => new Promise<void>((done) => setTimeout(done, ms));
 
 export class World {
@@ -35,6 +38,11 @@ export class World {
   #date: Day;
   #since: Day;
   #loading: Promise<void> | null = null;
+  #drawing = $state(false);
+  /** Когда карта начала рисовать. */
+  #began: number | null = null;
+  /** До этого времени карта отдыхает от счёта. */
+  #rest = 0;
   /** Номер показа. По нему показ, ждавший своего срока, узнаёт, что после паузы начат новый. */
   #run = 0;
 
@@ -52,6 +60,21 @@ export class World {
     await world.#read(info.first, info.last);
     await world.show(info.last);
     return world;
+  }
+
+  /** Карта ещё рисует то, что ей показали, или движется. Сообщает об этом она сама. */
+  get drawing(): boolean {
+    return this.#drawing;
+  }
+
+  set drawing(busy: boolean) {
+    const now = performance.now();
+    if (busy) this.#began ??= now;
+    else if (this.#began !== null) {
+      this.#rest = now + Math.min(now - this.#began, LONGEST_REST);
+      this.#began = null;
+    }
+    this.#drawing = busy;
   }
 
   /** Дочитывает площади и события за новые дни. */
@@ -133,7 +156,12 @@ export class World {
     this.playing = false;
   }
 
-  /** Считает мир дальше. Новые дни показывает, пока человек смотрит на последний. */
+  /**
+   * Считает мир дальше. Новые дни показывает, пока человек смотрит на последний.
+   *
+   * Без видеокарты карту рисует тот же процессор, который считает дни. Поэтому счёт её не ждёт, а
+   * новый день она получает, когда отдохнёт столько же, сколько рисовала прежний.
+   */
   async count(days: number): Promise<void> {
     if (this.goal !== null) return;
     this.pause();
@@ -142,12 +170,20 @@ export class World {
     const goal = this.last + days;
     this.goal = goal;
     await this.#attempt(async () => {
+      // День, на котором счёт оставил карту. Если человек ушёл с него, счёт карту не трогает.
+      let followed = this.last;
+      const follow = async () => {
+        if (this.#date === followed) await this.show((followed = this.last));
+      };
       while (!this.stopping && this.last < goal) {
         const known = this.last;
         const last = await desk.advance(goal);
         await this.#read(known + 1, last);
-        if (this.#date === known) await this.show(last);
+        // Человек вернулся к последнему дню.
+        if (this.#date === known) followed = known;
+        if (!this.#drawing && performance.now() >= this.#rest) await follow();
       }
+      await follow();
     });
     this.goal = null;
   }

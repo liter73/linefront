@@ -187,6 +187,37 @@ test("карточка города открывается поиском и щ�
   await expect(shown(page)).toHaveText("24 марта 2000");
 });
 
+test("карта занята с того мига, как ей показали новое", async ({ page, bridge: _ }) => {
+  await create(page, /Два берега/);
+  // Первый кадр на медленном компьютере запаздывает, и до него карта выглядела бы готовой.
+  const busy = async (key: string) => {
+    await expect(map(page)).toHaveAttribute("aria-busy", "false");
+    const atChange = await page.evaluateHandle(() => {
+      const title = () => [...document.querySelectorAll("h1")].map((h1) => h1.textContent).join();
+      const before = title();
+      const answer = new Promise<string | null>((done) => {
+        new MutationObserver((_, watcher) => {
+          if (title() === before) return;
+          watcher.disconnect();
+          done(document.querySelector("[aria-busy]")!.getAttribute("aria-busy"));
+        }).observe(document.body, { childList: true, characterData: true, subtree: true });
+      });
+      return { answer };
+    });
+    await page.keyboard.press(key);
+    return atChange.evaluate(({ answer }) => answer);
+  };
+  await page.keyboard.press("Control+f");
+  await page.keyboard.type("зар");
+  await expect(page.getByRole("listbox", { name: "Найдено" }).getByRole("option")).toHaveCount(1);
+  expect(await busy("Enter"), "перелёт к городу").toBe("true");
+  expect(await busy("Escape"), "город больше не отмечен").toBe("true");
+
+  await count(page, "30 дней");
+  await ruler(page).focus();
+  expect(await busy("Home"), "другой день").toBe("true");
+});
+
 test("лентой управляют мышь и клавиатура", async ({ page, bridge: _ }) => {
   await create(page, /Два берега/);
   await count(page, "90 дней");
@@ -306,17 +337,17 @@ for (const [width, height] of [[1280, 720], [1920, 1080]] as const) {
     await fits("начальный экран");
     await create(page, /Украина/);
     await fits("карта");
-    for (const name of ["Слои", "Приблизить", "Источники карты", "Все миры", "30 дней", "90 дней", "Год"]) {
+    for (const name of ["Слои", "Приблизить", "Источники данных", "Все миры", "30 дней", "90 дней", "Год"]) {
       await expect(button(page, name)).toBeInViewport({ ratio: 1 });
     }
     const box = (await map(page).boundingBox())!;
     expect((box.width * box.height) / (width * height), "карта занимает большую часть окна").toBeGreaterThan(0.6);
 
     await expect(shown(page)).toHaveText("23 февраля 2022");
-    await expect(page.getByText("Войск на карте пока нет")).toBeVisible();
+    await expect(page.getByText("Линия стоит на месте, двигать её пока нечему")).toBeVisible();
     await expect(page.getByText("© OpenStreetMap contributors", { exact: true })).toBeVisible();
     expect((await spot(page, tones.plus)).count).toBeGreaterThan(500);
-    await button(page, "Источники карты").click();
+    await button(page, "Источники данных").click();
     await expect(page.getByRole("dialog")).toContainText("Copernicus");
     await button(page, "Показать лицензии").click();
     await expect(page.getByRole("dialog")).toContainText("MapLibre contributors");

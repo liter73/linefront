@@ -87,7 +87,8 @@ fn world_survives_the_save_section() {
     let scenario = Scenario::from_files(&scenario_files("two-banks")).unwrap();
     let section = scenario.to_section();
     assert_eq!(Scenario::from_section(&section).unwrap(), scenario);
-    assert_eq!(scenario.provenance.len(), 6);
+    // У каждого файла, включая главный, указано, откуда он.
+    assert_eq!(scenario.provenance.len(), scenario_files("two-banks").len());
     let shapes = scenario
         .provenance
         .iter()

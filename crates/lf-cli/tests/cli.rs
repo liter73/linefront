@@ -120,7 +120,7 @@ fn a_map_without_forces_says_so() {
     let table = at.join("карта/front_speed.csv");
     let text = std::fs::read_to_string(&table).unwrap();
     std::fs::write(&table, text.lines().next().unwrap()).unwrap();
-    let why = "Войск на карте пока нет, поэтому линия стоит на месте";
+    let why = "Линия стоит на месте, двигать её пока нечему";
     let text = ok(at, &["new", "--scenario", "карта", "--out", "мир"]);
     assert!(text.contains(why), "{text}");
     ok(at, &["run", "мир", "--days", "5"]);
@@ -129,6 +129,161 @@ fn a_map_without_forces_says_so() {
     assert!(text.contains("контроль не менялся"), "{text}");
     let text = ok(at, &["inspect", "мир"]);
     assert!(text.contains("Карта: 256 × 192 км"), "{text}");
+}
+
+fn banks(at: &Path) {
+    let scenario = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/scenarios/two-banks");
+    ok(
+        at,
+        &[
+            "new",
+            "--scenario",
+            scenario.to_str().unwrap(),
+            "--out",
+            "мир",
+        ],
+    );
+}
+
+/// Строка таблицы, в которой названо подразделение, без лишних пробелов.
+fn line_of(text: &str, name: &str) -> String {
+    let line = text.lines().find(|line| line.contains(name));
+    let line = line.unwrap_or_else(|| panic!("нет строки «{name}»:\n{text}"));
+    line.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// 33-й полк переподчиняют 1 марта: до этого дня он в 1-й дивизии, после — в 3-й.
+#[test]
+fn forces_on_any_date() {
+    let folder = tempfile::tempdir().unwrap();
+    let at = folder.path();
+    banks(at);
+    ok(at, &["run", "мир", "--days", "70"]);
+    let commander = |date: &str| {
+        let text = ok(at, &["forces", "мир", "--unit", "east.r33", "--date", date]);
+        line_of(&text, "Командует:")
+    };
+    assert_eq!(commander("2000-02-29"), "Командует: 1-я стрелковая дивизия");
+    assert_eq!(commander("2000-03-01"), "Командует: 3-я стрелковая дивизия");
+
+    // Дерево на ту же дату: полк стоит под своей дивизией, а не под чужой.
+    let under = |date: &str| {
+        let text = ok(at, &["forces", "мир", "--state", "east", "--date", date]);
+        assert!(text.contains(&format!("Войска на {date}")), "{text}");
+        assert!(!text.contains("west."), "{text}");
+        let mut names = text
+            .lines()
+            .rev()
+            .skip_while(|line| !line.contains("east.r33"));
+        let division = names.find(|line| line.contains("дивизия")).unwrap();
+        division.split_whitespace().last().unwrap().to_owned()
+    };
+    assert_eq!(under("2000-02-29"), "east.d1");
+    assert_eq!(under("2000-03-01"), "east.d3");
+
+    let text = ok(at, &["forces", "мир"]);
+    assert!(
+        text.contains("west.hq") && text.contains("east.hq"),
+        "{text}"
+    );
+    let text = ok(at, &["inspect", "мир"]);
+    assert!(
+        text.contains("Западная республика: подразделений 11"),
+        "{text}"
+    );
+    // Счета подразделений сюда не попадают, на них есть отдельная команда.
+    assert!(
+        !text.contains("11-я механизированная бригада, Танки"),
+        "{text}"
+    );
+}
+
+#[test]
+fn mistakes_about_forces_are_explained() {
+    let (folder, scenario) = world();
+    let at = folder.path();
+    ok(at, &["new", "--scenario", &scenario, "--out", FILE]);
+    assert!(fails(at, &["forces", FILE]).contains("в этом мире нет войск"));
+    let text = fails(at, &["explain", FILE, "--subject", "unit:west.b11"]);
+    assert!(text.contains("в этом мире нет войск"), "{text}");
+    let text = ok(at, &["inspect", FILE]);
+    assert!(text.contains("Войск в этом мире нет"), "{text}");
+
+    banks(at);
+    let text = fails(at, &["forces", "мир", "--unit", "west.b1"]);
+    assert!(
+        text.contains("неизвестный ключ подразделения «west.b1»"),
+        "{text}"
+    );
+    assert!(text.contains("возможно, «west.b1"), "{text}");
+    let text = fails(at, &["forces", "мир", "--state", "wst"]);
+    assert!(
+        text.contains("неизвестный ключ страны «wst», возможно, «west»"),
+        "{text}"
+    );
+    let text = fails(at, &["forces", "мир", "--date", "2001-01-01"]);
+    assert!(text.contains("за 2001-01-01 данных нет"), "{text}");
+    let text = fails(
+        at,
+        &["forces", "мир", "--state", "west", "--unit", "west.b11"],
+    );
+    assert!(text.contains("нельзя указать вместе"), "{text}");
+    let text = fails(at, &["explain", "мир", "--subject", "unit:west.b11"]);
+    assert!(text.contains("ещё не посчитан"), "{text}");
+}
+
+/// Ввоз топлива прекращён 1 февраля. Через полгода программа ведёт от готовности бригады
+/// к этому решению.
+#[test]
+fn explain_unit_reaches_the_cause() {
+    let folder = tempfile::tempdir().unwrap();
+    let at = folder.path();
+    banks(at);
+    ok(
+        at,
+        &[
+            "input",
+            "мир",
+            "--flow",
+            "goods:west.fuel",
+            "--amount",
+            "0",
+            "--on",
+            "2000-02-01",
+        ],
+    );
+    ok(at, &["run", "мир", "--days", "120"]);
+    let text = ok(at, &["explain", "мир", "--subject", "unit:west.b11"]);
+    let steps = [
+        "11-я механизированная бригада: готовность упала с",
+        "больше всего из-за перебоев в снабжении: Топливо",
+        "не хватало: Топливо",
+        "нехватка на счёте «11-я механизированная бригада», Топливо",
+        "нехватка на счёте «1-й корпус», Топливо",
+        "нехватка на счёте «Командование войск Запада», Топливо",
+        "прекращён поток «Топливо войскам Запада»",
+        "действие игрока от 2000-01-01: «Топливо войскам Запада», остановить с 2000-02-01",
+    ];
+    let mut rest = text.as_str();
+    for step in steps {
+        let at = rest
+            .find(step)
+            .unwrap_or_else(|| panic!("нет «{step}»:\n{text}"));
+        rest = &rest[at..];
+    }
+    let text = ok(at, &["forces", "мир", "--unit", "west.b11"]);
+    assert!(text.contains("больше всего мешает: снабжение"), "{text}");
+    assert_eq!(
+        line_of(&text, "Топливо"),
+        "Топливо 0 т при нынешнем расходе хватит на дней: 0"
+    );
+    // Другой стороны это не касается.
+    let text = ok(at, &["forces", "мир", "--unit", "east.r11"]);
+    let forecast = "В покое и при нынешнем снабжении она поднимется до";
+    assert!(text.contains(forecast), "{text}");
+    let text = ok(at, &["explain", "мир", "--subject", "unit:east.r11"]);
+    assert!(text.contains("всего хватало"), "{text}");
+    assert!(!text.contains("Почему не хватало снабжения"), "{text}");
 }
 
 #[test]

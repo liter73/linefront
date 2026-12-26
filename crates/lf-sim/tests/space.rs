@@ -330,7 +330,9 @@ fn no_speed_no_motion() {
     let days = run(&mut sim, "2000-12-31");
     let space = sim.space().unwrap();
     assert_eq!((space.picture(), space.areas()), (&field, &areas));
-    assert!(days.iter().all(|record| record.events.is_empty()));
+    // Войска при этом живут своей жизнью: меняется только то, чем они заняты.
+    let mut events = days.iter().flat_map(|record| &record.events);
+    assert!(events.all(|event| matches!(event.kind, EventKind::FocusChanged { .. })));
 }
 
 #[test]
@@ -353,18 +355,22 @@ fn resume_equals_straight_run() {
     );
 }
 
-/// Эталон общий для всех платформ, см. docs/TESTING.md, раздел 4.
+/// Эталон общий для всех платформ, см. docs/TESTING.md, раздел 4. Сверяется только карта: остальной
+/// мир меняется вместе с другими системами, а линия фронта от них пока не зависит.
 #[test]
 fn golden_space_hash() {
     let mut sim = two_banks();
     let days = run(&mut sim, "2000-04-10");
-    let hash: String = combined_hash(&days.last().unwrap().hashes)
+    let mut map = days.last().unwrap().hashes.clone();
+    map.retain(|(name, _)| name == "field" || name == "sites");
+    assert_eq!(map.len(), 2);
+    let hash: String = combined_hash(&map)
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect();
     assert_eq!(
         hash,
-        "7bc10e8b8f415ebf923879294394482ccafb6f57eb75932016258c74cdc38d05"
+        "8ff65ff822b13fa32380051fd5c60b984aa7c4be74637777cf36900380c5ae88"
     );
 }
 

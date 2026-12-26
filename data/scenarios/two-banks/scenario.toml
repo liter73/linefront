@@ -1,5 +1,5 @@
-# Выдуманная страна в океане у нулевого меридиана. Она нужна для проверки линии фронта и не
-# описывает реальные места, стороны и события.
+# Выдуманная страна в океане у нулевого меридиана. Она нужна для проверки линии фронта и войск и
+# не описывает реальные места, стороны и события. Армии сторон нарочно устроены по-разному.
 key = "two-banks"
 name = "Два берега"
 start = "2000-01-01"
@@ -33,6 +33,194 @@ role = "minus-access"
 key = "neutral"
 name = "Нейтральный край"
 role = "closed"
+
+[[good]]
+key = "food"
+name = "Продовольствие"
+unit = "т"
+
+[[good]]
+key = "fuel"
+name = "Топливо"
+unit = "т"
+
+[[good]]
+key = "ammo"
+name = "Боеприпасы"
+unit = "т"
+
+[[person_class]]
+key = "officer"
+name = "Офицеры"
+unit = "чел."
+
+[[person_class]]
+key = "sergeant"
+name = "Сержанты"
+unit = "чел."
+
+[[person_class]]
+key = "contract"
+name = "Солдаты по контракту"
+unit = "чел."
+
+[[person_class]]
+key = "conscript"
+name = "Солдаты по призыву"
+unit = "чел."
+
+[forces]
+# Кто ремонтирует технику: их нехватка замедляет ремонт.
+repairers = "sergeant"
+
+# Какая доля людей уходит со службы за год.
+[forces.leave]
+officer = 0.06
+sergeant = 0.12
+contract = 0.2
+conscript = 1.0
+
+# Подготовка новичков, от 0 до 1.
+[forces.recruits]
+officer = 0.6
+sergeant = 0.5
+contract = 0.35
+conscript = 0.2
+
+# Как меняется состояние подразделения. Число дней означает, за сколько разрыв сокращается в e раз:
+# study_days — до лучшей подготовки, bond_days — до лучшей организованности, tire_days — до полной
+# усталости при полном участии, rest_days — до полного восстановления сил, supply_days — до того,
+# что подразделение получает сейчас. margin: во сколько раз новое главное дело должно быть
+# полезнее прежнего. commanders: кто управляет подразделением.
+[forces.state]
+commanders = "officer"
+study_days = 120
+peak_training = 0.9
+bond_days = 60
+peak_cohesion = 0.9
+tire_days = 50
+rest_days = 20
+supply_days = 14
+margin = 1.05
+
+# Насколько сильно каждое условие влияет на способность: степень множителя.
+[forces.ability]
+people = 1.0
+equipment = 0.5
+supply = 0.7
+training = 0.7
+cohesion = 0.7
+freshness = 0.5
+
+# people: счёт, на который уходят уволенные.
+[[forces.army]]
+state = "west"
+people = "west.people"
+
+[[forces.army]]
+state = "east"
+people = "east.people"
+
+# Виды организаций. parents: кому такая организация может быть подчинена. У штаба указано, сколько
+# сводок и распоряжений он обрабатывает за день, сколько дней до него идёт сводка и что он вправе
+# приказать.
+[[forces.org_type]]
+key = "command"
+name = "командование"
+capacity = 12
+delay_days = 1
+may = ["replenish", "hand_over", "restore", "priority", "reassign", "form", "disband", "group"]
+
+[[forces.org_type]]
+key = "corps"
+name = "корпус"
+parents = ["command"]
+capacity = 8
+delay_days = 2
+may = ["replenish", "hand_over", "restore", "priority"]
+
+[[forces.org_type]]
+key = "brigade"
+name = "бригада"
+parents = ["corps", "command"]
+
+[[forces.org_type]]
+key = "district"
+name = "округ"
+capacity = 10
+delay_days = 2
+may = ["replenish", "hand_over", "restore", "priority", "reassign", "form", "disband", "group"]
+
+[[forces.org_type]]
+key = "army"
+name = "армия"
+parents = ["district"]
+capacity = 8
+delay_days = 2
+may = ["replenish", "hand_over", "restore", "priority"]
+
+[[forces.org_type]]
+key = "division"
+name = "дивизия"
+parents = ["army", "district"]
+capacity = 6
+delay_days = 1
+may = ["replenish", "priority"]
+
+[[forces.org_type]]
+key = "regiment"
+name = "полк"
+parents = ["division", "army"]
+
+# Техника. wear_rest и wear_active: доля исправных машин, которая ломается за день в покое и при
+# полном участии. weight: насколько класс важен для способности подразделения.
+[[forces.equipment]]
+key = "tank"
+name = "Танки"
+wear_rest = 0.003
+wear_active = 0.03
+repair_days = 14
+weight = 0.35
+
+[[forces.equipment]]
+key = "carrier"
+name = "Боевые машины и бронетранспортёры"
+wear_rest = 0.002
+wear_active = 0.02
+repair_days = 10
+weight = 0.3
+
+[[forces.equipment]]
+key = "gun"
+name = "Артиллерия"
+wear_rest = 0.001
+wear_active = 0.015
+repair_days = 10
+weight = 0.25
+
+[[forces.equipment]]
+key = "truck"
+name = "Грузовики"
+wear_rest = 0.002
+wear_active = 0.01
+repair_days = 7
+weight = 0.1
+
+# Запас в днях полного участия: свой и для всех, кого снабжает штаб.
+[[forces.stock]]
+good = "food"
+days = 5
+depot_days = 7
+
+[[forces.stock]]
+good = "fuel"
+days = 4
+depot_days = 7
+
+[[forces.stock]]
+good = "ammo"
+days = 4
+depot_days = 7
 
 [[table]]
 file = "borders.geojson"
@@ -73,5 +261,82 @@ confidence = "assumption"
 file = "front_speed.csv"
 source = "придумано для проверки линии фронта"
 as_of = "2026-12-25"
+license = "принадлежит проекту"
+confidence = "assumption"
+
+[[table]]
+file = "scenario.toml"
+source = "придумано для проверки войск"
+as_of = "2026-12-26"
+license = "принадлежит проекту"
+confidence = "assumption"
+
+[[table]]
+file = "goods_accounts.csv"
+source = "придумано для проверки войск"
+as_of = "2026-12-26"
+license = "принадлежит проекту"
+confidence = "assumption"
+
+[[table]]
+file = "goods_flows.csv"
+source = "придумано для проверки войск"
+as_of = "2026-12-26"
+license = "принадлежит проекту"
+confidence = "assumption"
+
+[[table]]
+file = "people_accounts.csv"
+source = "придумано для проверки войск"
+as_of = "2026-12-26"
+license = "принадлежит проекту"
+confidence = "assumption"
+
+[[table]]
+file = "people_flows.csv"
+source = "придумано для проверки войск"
+as_of = "2026-12-26"
+license = "принадлежит проекту"
+confidence = "assumption"
+
+[[table]]
+file = "forces_establishments.csv"
+source = "придумано для проверки войск"
+as_of = "2026-12-26"
+license = "принадлежит проекту"
+confidence = "assumption"
+
+[[table]]
+file = "forces_formations.csv"
+source = "придумано для проверки войск"
+as_of = "2026-12-26"
+license = "принадлежит проекту"
+confidence = "assumption"
+
+[[table]]
+file = "forces_links.csv"
+source = "придумано для проверки войск"
+as_of = "2026-12-26"
+license = "принадлежит проекту"
+confidence = "assumption"
+
+[[table]]
+file = "forces_use.csv"
+source = "придумано для проверки войск"
+as_of = "2026-12-26"
+license = "принадлежит проекту"
+confidence = "assumption"
+
+[[table]]
+file = "forces_reserves.csv"
+source = "придумано для проверки войск"
+as_of = "2026-12-26"
+license = "принадлежит проекту"
+confidence = "assumption"
+
+[[table]]
+file = "forces_activity.csv"
+source = "придумано для проверки войск"
+as_of = "2026-12-26"
 license = "принадлежит проекту"
 confidence = "assumption"

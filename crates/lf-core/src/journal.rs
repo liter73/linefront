@@ -4,9 +4,10 @@
 //! итог и закрывается, поэтому тысяча дней дефицита даёт одну запись.
 
 use crate::book::BookKind;
+use crate::condition::{Factor, Focus};
 use crate::date::SimDate;
 use crate::geo::Side;
-use crate::id::{EpisodeId, EventId, FlowId, InputId, SiteId, SpeedId, StateId};
+use crate::id::{EpisodeId, EventId, FlowId, FormationId, InputId, SiteId, SpeedId, StateId};
 use crate::phase::Phase;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -35,6 +36,7 @@ pub enum Subject {
     /// Источник скорости линии фронта.
     Speed(SpeedId),
     World,
+    Formation(FormationId),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -46,6 +48,8 @@ pub enum CauseRef {
     Initial,
     /// Источник скорости линии фронта.
     Speed(SpeedId),
+    /// Состояние того же подразделения, о котором событие.
+    Factor(Factor),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -79,6 +83,10 @@ pub enum EventKind {
     },
     /// Линия дошла до края карты, дальше она не считается.
     LineAtEdge,
+    /// Подразделение выбрало другое главное дело.
+    FocusChanged {
+        to: Focus,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

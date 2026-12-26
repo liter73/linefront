@@ -145,6 +145,32 @@ amount!(
     People,
     0
 );
+amount!(
+    /// Доля, миллионные. Целое число одинаково на любой машине и не теряет единиц в `Carry`.
+    Share,
+    6
+);
+
+impl Share {
+    /// Сколько наименьших долей в единице.
+    pub const SCALE: i64 = 10i64.pow(Self::DECIMALS);
+    pub const ONE: Self = Self(Self::SCALE);
+}
+
+impl Qty {
+    const ONE: i64 = 10i64.pow(Self::DECIMALS);
+
+    /// Целое число единиц: машины, штуки.
+    pub fn whole(count: i64) -> Result<Self, NumError> {
+        let raw = count.checked_mul(Self::ONE).ok_or(NumError::Overflow)?;
+        Ok(Self(raw))
+    }
+
+    /// Сколько здесь целых единиц.
+    pub fn units(self) -> i64 {
+        self.0 / Self::ONE
+    }
+}
 
 /// Делит `total` пропорционально весам методом наибольших остатков.
 ///
@@ -177,6 +203,17 @@ pub fn allocate(total: i64, weights: &[i64]) -> Result<Vec<i64>, NumError> {
     Ok(shares)
 }
 
+/// Частное, округлённое вниз, и остаток. Делитель положительный.
+pub fn divide(num: i128, den: i64) -> (i128, i64) {
+    // Обычно число помещается в 64 бита, а такое деление в несколько раз быстрее.
+    if let Ok(num) = i64::try_from(num) {
+        return (i128::from(num.div_euclid(den)), num.rem_euclid(den));
+    }
+    let wide = i128::from(den);
+    let remainder = i64::try_from(num.rem_euclid(wide)).expect("остаток меньше делителя");
+    (num.div_euclid(wide), remainder)
+}
+
 /// Копит дробный остаток между днями, чтобы округление не теряло и не создавало единиц.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct Carry {
@@ -190,9 +227,9 @@ impl Carry {
         let total = num
             .checked_add(i128::from(self.remainder))
             .ok_or(NumError::Overflow)?;
-        let den = i128::from(den);
-        let whole = i64::try_from(total.div_euclid(den)).map_err(|_| NumError::Overflow)?;
-        self.remainder = i64::try_from(total.rem_euclid(den)).map_err(|_| NumError::Overflow)?;
+        let (whole, remainder) = divide(total, den);
+        let whole = i64::try_from(whole).map_err(|_| NumError::Overflow)?;
+        self.remainder = remainder;
         Ok(whole)
     }
 }

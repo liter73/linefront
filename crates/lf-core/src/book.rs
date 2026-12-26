@@ -33,6 +33,9 @@ pub trait Asset: Id + Serialize + for<'de> Deserialize<'de> {
     const BOOK: BookKind;
     /// Сумма по всем счетам, включая граничные, обязана быть нулевой.
     const ZERO_SUM: bool;
+    /// Превращение одного вида в другой не меняет общего числа: из пяти солдат не получить
+    /// четырёх сержантов.
+    const SAME_COUNT: bool;
 }
 
 impl Asset for GoodId {
@@ -40,6 +43,7 @@ impl Asset for GoodId {
     type Account = StockAccountId;
     const BOOK: BookKind = BookKind::Goods;
     const ZERO_SUM: bool = false;
+    const SAME_COUNT: bool = false;
 }
 
 impl Asset for CurrencyId {
@@ -47,6 +51,7 @@ impl Asset for CurrencyId {
     type Account = MoneyAccountId;
     const BOOK: BookKind = BookKind::Money;
     const ZERO_SUM: bool = true;
+    const SAME_COUNT: bool = true;
 }
 
 impl Asset for PersonClassId {
@@ -54,6 +59,7 @@ impl Asset for PersonClassId {
     type Account = PeopleAccountId;
     const BOOK: BookKind = BookKind::People;
     const ZERO_SUM: bool = false;
+    const SAME_COUNT: bool = true;
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -83,6 +89,8 @@ pub enum PostingKind {
     Export,
     /// Расход без получателя.
     Consume,
+    /// Один вид актива становится другим на том же счёте: поломка, ремонт, новая категория.
+    Transform,
 }
 
 impl fmt::Display for PostingKind {
@@ -92,17 +100,28 @@ impl fmt::Display for PostingKind {
             Self::Import => "ввоз",
             Self::Export => "вывоз",
             Self::Consume => "потребление",
+            Self::Transform => "превращение",
         })
     }
 }
 
 /// Кто и когда вправе делать проводку, см. docs/MODULE_CONTRACTS.md.
 pub fn is_allowed(book: BookKind, kind: PostingKind, module: Module, phase: Phase) -> bool {
-    use PostingKind::{Consume, Export, Import, Transfer};
-    match (module, kind) {
-        (Module::Core, Import | Export) => phase == Phase::Open,
-        (Module::Core, Transfer) => phase == Phase::Logistics,
-        (Module::Core, Consume) => phase == Phase::Consumption && book == BookKind::Goods,
+    use BookKind::{Goods, Money, People};
+    use PostingKind::{Consume, Export, Import, Transfer, Transform};
+    match (module, kind, book) {
+        (Module::Core, Import | Export, _) => phase == Phase::Open,
+        (Module::Core, Transfer, _) => phase == Phase::Logistics,
+        (Module::Core, Consume, Goods) => phase == Phase::Consumption,
+        (Module::Military, Transfer, Goods) => matches!(phase, Phase::Effect | Phase::Logistics),
+        (Module::Military, Consume, Goods) => phase == Phase::Consumption,
+        (Module::Military, Transform, Goods) => phase == Phase::State,
+        (Module::Military, Transfer | Export | Transform, People) => phase == Phase::Effect,
+        (Module::Core, Consume | Transform, _)
+        | (Module::Military, Import, _)
+        | (Module::Military, _, Money)
+        | (Module::Military, Export, Goods)
+        | (Module::Military, Consume, People) => false,
     }
 }
 
@@ -146,6 +165,13 @@ pub enum BookError {
     },
     #[error("{book}: сумма проводки не может быть отрицательной")]
     Negative { book: BookKind },
+    #[error("{book}, счёт «{account}»: превращение изменило бы число с {taken} на {given}")]
+    Unequal {
+        book: BookKind,
+        account: String,
+        taken: String,
+        given: String,
+    },
     #[error("{book}, счёт «{account}»: {source}")]
     Number {
         book: BookKind,
@@ -220,6 +246,12 @@ impl<A: Asset> Book<A> {
         &self.accounts
     }
 
+    /// Открывает счёт посреди счёта времени, например для нового подразделения.
+    pub fn add_account(&mut self, account: Account) -> A::Account {
+        self.state.balances.push(Vec::new());
+        self.accounts.push(account)
+    }
+
     pub fn balance(&self, account: A::Account, asset: A) -> A::Amount {
         let row = &self.state.balances[account.index()];
         match row.binary_search_by_key(&asset, |entry| entry.0) {
@@ -263,14 +295,7 @@ impl<A: Asset> Book<A> {
             asset,
             amount,
         } = *posting;
-        if !is_allowed(A::BOOK, kind, ctx.module, ctx.phase) {
-            return Err(BookError::Forbidden {
-                book: A::BOOK,
-                kind,
-                module: ctx.module,
-                phase: ctx.phase,
-            });
-        }
+        Self::check_right(kind, ctx)?;
         if amount < A::Amount::ZERO {
             return Err(BookError::Negative { book: A::BOOK });
         }
@@ -284,12 +309,7 @@ impl<A: Asset> Book<A> {
         }
         let available = self.balance(from, asset);
         if self.accounts[from].kind == AccountKind::Internal && available < amount {
-            return Err(BookError::NotEnough {
-                book: A::BOOK,
-                account: self.accounts[from].key.clone(),
-                available: available.to_string(),
-                needed: amount.to_string(),
-            });
+            return Err(self.not_enough(from, available, amount));
         }
         let from_after = available
             .checked_sub(amount)
@@ -310,7 +330,7 @@ impl<A: Asset> Book<A> {
         }
         let raw = i128::from(amount.raw());
         match kind {
-            PostingKind::Transfer => {}
+            PostingKind::Transfer | PostingKind::Transform => {}
             PostingKind::Import => *self.internal_mut(asset) += raw,
             PostingKind::Export | PostingKind::Consume => *self.internal_mut(asset) -= raw,
         }
@@ -328,6 +348,111 @@ impl<A: Asset> Book<A> {
             PostingKind::Import => source == Boundary && target == Some(Internal),
             PostingKind::Export => source == Internal && target == Some(Boundary),
             PostingKind::Consume => source == Internal && target.is_none(),
+            // У превращения один счёт и две стороны, для него есть `transform`.
+            PostingKind::Transform => false,
+        }
+    }
+
+    /// Превращает одни активы счёта в другие на том же счёте. Выполняется целиком или не меняет
+    /// ничего.
+    pub fn transform(
+        &mut self,
+        ctx: PostCtx,
+        account: A::Account,
+        take: &[(A, A::Amount)],
+        give: &[(A, A::Amount)],
+    ) -> Result<(), BookError> {
+        let kind = PostingKind::Transform;
+        Self::check_right(kind, ctx)?;
+        if self.accounts[account].kind != AccountKind::Internal {
+            let key = &self.accounts[account].key;
+            return Err(BookError::WrongAccounts {
+                book: A::BOOK,
+                kind,
+                from: key.clone(),
+                to: key.clone(),
+            });
+        }
+        let mut all = take.iter().chain(give);
+        if all.any(|(_, amount)| *amount < A::Amount::ZERO) {
+            return Err(BookError::Negative { book: A::BOOK });
+        }
+        let sum = |side: &[(A, A::Amount)]| -> i128 {
+            side.iter()
+                .map(|(_, amount)| i128::from(amount.raw()))
+                .sum()
+        };
+        if A::SAME_COUNT && sum(take) != sum(give) {
+            let print = |raw| crate::num::format_scaled(raw, A::Amount::DECIMALS);
+            return Err(BookError::Unequal {
+                book: A::BOOK,
+                account: self.accounts[account].key.clone(),
+                taken: print(sum(take)),
+                given: print(sum(give)),
+            });
+        }
+        let mut changes: Vec<(A, A::Amount)> = Vec::with_capacity(take.len() + give.len());
+        let mut place = |asset: A| match changes.iter().position(|(other, _)| *other == asset) {
+            Some(index) => index,
+            None => {
+                changes.push((asset, self.balance(account, asset)));
+                changes.len() - 1
+            }
+        };
+        let take: Vec<_> = take
+            .iter()
+            .map(|(a, amount)| (place(*a), *amount))
+            .collect();
+        let give: Vec<_> = give
+            .iter()
+            .map(|(a, amount)| (place(*a), *amount))
+            .collect();
+        for (index, amount) in take {
+            let left = &mut changes[index].1;
+            if *left < amount {
+                return Err(self.not_enough(account, *left, amount));
+            }
+            *left = left
+                .checked_sub(amount)
+                .map_err(|source| self.number_error(account, source))?;
+        }
+        for (index, amount) in give {
+            let left = &mut changes[index].1;
+            *left = left
+                .checked_add(amount)
+                .map_err(|source| self.number_error(account, source))?;
+        }
+        for (asset, after) in changes {
+            let change = after.raw() - self.balance(account, asset).raw();
+            self.set(account, asset, after);
+            *self.internal_mut(asset) += i128::from(change);
+        }
+        Ok(())
+    }
+
+    fn check_right(kind: PostingKind, ctx: PostCtx) -> Result<(), BookError> {
+        if is_allowed(A::BOOK, kind, ctx.module, ctx.phase) {
+            return Ok(());
+        }
+        Err(BookError::Forbidden {
+            book: A::BOOK,
+            kind,
+            module: ctx.module,
+            phase: ctx.phase,
+        })
+    }
+
+    fn not_enough(
+        &self,
+        account: A::Account,
+        available: A::Amount,
+        needed: A::Amount,
+    ) -> BookError {
+        BookError::NotEnough {
+            book: A::BOOK,
+            account: self.accounts[account].key.clone(),
+            available: available.to_string(),
+            needed: needed.to_string(),
         }
     }
 
@@ -545,6 +670,117 @@ mod tests {
             people.post(USE, &posting(PostingKind::Consume, a, None, 0)),
             Err(BookError::Forbidden { .. })
         ));
+    }
+
+    const TURN: PostCtx = PostCtx {
+        module: Module::Military,
+        phase: Phase::State,
+    };
+
+    #[test]
+    fn transform_is_all_or_nothing() {
+        let (mut book, world, a, _) = book::<GoodId>();
+        let (ready, broken) = (GoodId(0), GoodId(1));
+        let raw = Qty::from_raw;
+        book.open_balance(a, ready, raw(10)).unwrap();
+        let give = [(ready, raw(8)), (broken, raw(2))];
+        book.transform(TURN, a, &[(ready, raw(10))], &give).unwrap();
+        assert_eq!(book.balance(a, ready).raw(), 8);
+        assert_eq!(book.balance(a, broken).raw(), 2);
+        assert_eq!(book.internal_total(broken), 2);
+        book.verify().unwrap();
+
+        let before = book.state().clone();
+        let short = [(broken, raw(2)), (ready, raw(9))];
+        let error = book.transform(TURN, a, &short, &[(ready, raw(11))]);
+        assert!(matches!(error, Err(BookError::NotEnough { .. })));
+        let error = book.transform(TURN, a, &[(broken, raw(1))], &[(ready, raw(i64::MAX))]);
+        assert!(matches!(error, Err(BookError::Number { .. })));
+        let error = book.transform(TURN, a, &[(broken, raw(-1))], &[]);
+        assert!(matches!(error, Err(BookError::Negative { .. })));
+        let error = book.transform(TURN, world, &[(ready, raw(1))], &[(broken, raw(1))]);
+        assert!(matches!(error, Err(BookError::WrongAccounts { .. })));
+        assert_eq!(book.state(), &before);
+    }
+
+    #[test]
+    fn people_do_not_vanish_in_a_transform() {
+        let (mut book, _, a, _) = book::<PersonClassId>();
+        let (soldier, sergeant) = (PersonClassId(0), PersonClassId(1));
+        let raw = People::from_raw;
+        book.open_balance(a, soldier, raw(5)).unwrap();
+        let before = book.state().clone();
+        let turn = PostCtx {
+            module: Module::Military,
+            phase: Phase::Effect,
+        };
+        let error = book.transform(turn, a, &[(soldier, raw(5))], &[(sergeant, raw(4))]);
+        assert!(matches!(error, Err(BookError::Unequal { .. })));
+        assert_eq!(book.state(), &before);
+        book.transform(turn, a, &[(soldier, raw(5))], &[(sergeant, raw(5))])
+            .unwrap();
+        assert_eq!(book.balance(a, sergeant).raw(), 5);
+        book.verify().unwrap();
+    }
+
+    #[test]
+    fn military_rights_follow_the_contract() {
+        use PostingKind::{Consume, Export, Import, Transfer, Transform};
+        let phases = [
+            Phase::Open,
+            Phase::Effect,
+            Phase::Planning,
+            Phase::Logistics,
+            Phase::Consumption,
+            Phase::State,
+            Phase::Control,
+            Phase::Close,
+        ];
+        let mut allowed = Vec::new();
+        for book in [BookKind::Goods, BookKind::Money, BookKind::People] {
+            for kind in [Transfer, Import, Export, Consume, Transform] {
+                for phase in phases {
+                    if is_allowed(book, kind, Module::Military, phase) {
+                        allowed.push((book, kind, phase.code()));
+                    }
+                }
+            }
+        }
+        let expected = [
+            (BookKind::Goods, Transfer, 15),
+            (BookKind::Goods, Transfer, 30),
+            (BookKind::Goods, Consume, 40),
+            (BookKind::Goods, Transform, 45),
+            (BookKind::People, Transfer, 15),
+            (BookKind::People, Export, 15),
+            (BookKind::People, Transform, 15),
+        ];
+        assert_eq!(allowed, expected);
+        assert!(!is_allowed(
+            BookKind::Goods,
+            Transform,
+            Module::Core,
+            Phase::State
+        ));
+    }
+
+    #[test]
+    fn account_can_be_added_later() {
+        let (mut book, _, a, _) = book::<GoodId>();
+        book.open_balance(a, GoodId(0), Qty::from_raw(10)).unwrap();
+        let new = book.add_account(Account {
+            key: "new".to_owned(),
+            name: "new".to_owned(),
+            kind: AccountKind::Internal,
+        });
+        assert_eq!(new, StockAccountId(3));
+        assert_eq!(book.balance(new, GoodId(0)).raw(), 0);
+        book.post(MOVE, &posting(PostingKind::Transfer, a, Some(new), 4))
+            .unwrap();
+        assert_eq!(book.balance(new, GoodId(0)).raw(), 4);
+        book.verify().unwrap();
+        let restored = Book::restore(book.accounts().clone(), book.state().clone()).unwrap();
+        assert_eq!(restored.balance(new, GoodId(0)).raw(), 4);
     }
 
     #[test]

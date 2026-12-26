@@ -1,0 +1,27 @@
+key,name,state,kind,establishment,senior,people,equipment,training,cohesion
+west.hq,Командование войск Запада,west,command,west.command,,1,1,0.8,0.85
+west.c1,1-й корпус,west,corps,west.corps,west.hq,0.95,0.9,0.75,0.8
+west.b11,11-я механизированная бригада,west,brigade,west.mech,west.c1,0.9,0.85,0.7,0.8
+west.b12,12-я механизированная бригада,west,brigade,west.mech,west.c1,0.85,0.8,0.65,0.75
+west.b13,13-я танковая бригада,west,brigade,west.tank,west.c1,0.9,0.8,0.7,0.8
+west.b14,14-я артиллерийская бригада,west,brigade,west.gun,west.c1,0.95,0.9,0.75,0.8
+west.c2,2-й корпус,west,corps,west.corps,west.hq,0.9,0.85,0.7,0.75
+west.b21,21-я механизированная бригада,west,brigade,west.mech,west.c2,0.8,0.8,0.6,0.7
+west.b22,22-я механизированная бригада,west,brigade,west.mech,west.c2,0.75,0.75,0.55,0.7
+west.b23,23-я механизированная бригада,west,brigade,west.mech,west.c2,0.6,0.7,0.5,0.65
+west.b24,24-я танковая бригада,west,brigade,west.tank,west.c2,0.8,0.75,0.6,0.7
+east.hq,Приграничный округ,east,district,east.district,,1,1,0.75,0.8
+east.a1,1-я армия,east,army,east.army,east.hq,0.9,0.9,0.7,0.75
+east.d1,1-я стрелковая дивизия,east,division,east.division,east.a1,0.9,0.85,0.7,0.75
+east.r11,11-й стрелковый полк,east,regiment,east.rifle,east.d1,0.85,0.8,0.6,0.7
+east.r12,12-й стрелковый полк,east,regiment,east.rifle,east.d1,0.85,0.8,0.6,0.7
+east.r13,13-й танковый полк,east,regiment,east.tank,east.d1,0.9,0.8,0.65,0.75
+east.d2,2-я стрелковая дивизия,east,division,east.division,east.a1,0.85,0.8,0.65,0.7
+east.r21,21-й стрелковый полк,east,regiment,east.rifle,east.d2,0.8,0.8,0.55,0.7
+east.r22,22-й стрелковый полк,east,regiment,east.rifle,east.d2,0.75,0.75,0.55,0.65
+east.r23,23-й танковый полк,east,regiment,east.tank,east.d2,0.8,0.75,0.6,0.7
+east.a2,2-я армия,east,army,east.army,east.hq,0.85,0.85,0.65,0.7
+east.d3,3-я стрелковая дивизия,east,division,east.division,east.a2,0.8,0.8,0.6,0.7
+east.r31,31-й стрелковый полк,east,regiment,east.rifle,east.d3,0.8,0.75,0.55,0.7
+east.r32,32-й стрелковый полк,east,regiment,east.rifle,east.d3,0.7,0.7,0.5,0.65
+east.r33,33-й танковый полк,east,regiment,east.tank,east.d3,0.75,0.7,0.55,0.65

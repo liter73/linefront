@@ -1,0 +1,13 @@
+formation,item,count
+west.hq,officer,60
+west.hq,sergeant,120
+west.hq,contract,900
+west.hq,tank,20
+west.hq,carrier,40
+east.hq,officer,50
+east.hq,sergeant,60
+east.hq,contract,300
+east.hq,conscript,1200
+east.hq,tank,60
+east.hq,carrier,50
+east.hq,truck,80

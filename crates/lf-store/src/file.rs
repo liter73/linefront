@@ -1,5 +1,7 @@
 use crate::frames::{self, DayFrame};
-use crate::series::{BLOCK_DAYS, GROUP, OpenBlock, block_start, read_day, read_series};
+use crate::series::{
+    BLOCK_DAYS, GROUP, OpenBlock, PackedGroup, block_start, read_day, read_series,
+};
 use crate::{Migrations, StoreError};
 use lf_core::date::SimDate;
 use lf_core::geo::Theatre;
@@ -18,7 +20,9 @@ const APPLICATION_ID: i32 = 0x4C49_4E46;
 const LEVEL: i32 = 3;
 
 /// Переходы формата: элемент `i` переводит версию `i + 1` в `i + 2`. Новый файл проходит их все.
-const UPGRADES: [&str; 1] = [frames::TABLE];
+/// Третья версия хранит ряды, которые начались посреди счёта: таблицы те же, но прежняя программа
+/// приняла бы такой файл за испорченный.
+const UPGRADES: [&str; 2] = [frames::TABLE, ""];
 const FORMAT: u32 = UPGRADES.len() as u32 + 1;
 
 const SCHEMA: &str = "
@@ -72,8 +76,7 @@ pub struct Snapshot<'a> {
 pub struct SaveFile {
     db: Connection,
     date: SimDate,
-    count: usize,
-    block: Option<OpenBlock>,
+    block: OpenBlock,
     /// Картина последнего принятого дня. Нет у мира без карты.
     picture: Option<Picture>,
     pending: Pending,
@@ -81,6 +84,8 @@ pub struct SaveFile {
 
 #[derive(Default)]
 struct Pending {
+    /// Новые ряды и их номера.
+    series: Vec<(SeriesKey, usize)>,
     blocks: Vec<OpenBlock>,
     events: Vec<Event>,
     closed: Vec<Episode>,
@@ -141,19 +146,13 @@ impl SaveFile {
                 &blake3::hash(&scenario.bytes).as_bytes()[..],
             ],
         )?;
-        {
-            let mut insert = tx.prepare("INSERT INTO series VALUES (?1, ?2)")?;
-            for (id, key) in new.series.iter().enumerate() {
-                insert.execute(params![encode(key), id as i64])?;
-            }
-        }
+        let mut block = OpenBlock::new(date.days());
+        let first = block.grow(new.series.len());
+        block.push(new.row);
+        write_series(&tx, new.series.iter().copied().zip(first..))?;
+        write_block(&tx, &block)?;
         write_snapshot(&tx, &new.snapshot)?;
         write_hashes(&tx, date, new.hashes)?;
-        if !new.series.is_empty() {
-            let mut block = OpenBlock::new(date.days(), new.series.len());
-            block.push(new.row);
-            write_block(&tx, &block)?;
-        }
         if let Some(picture) = new.picture {
             let theatre = encode(&picture.theatre());
             tx.execute("INSERT INTO meta VALUES ('theatre', ?1)", [theatre])?;
@@ -190,7 +189,6 @@ impl SaveFile {
             picture: picture.transpose()?,
             db,
             date,
-            count,
             pending: Pending::default(),
         })
     }
@@ -263,18 +261,19 @@ impl SaveFile {
             let frame = DayFrame::next(record.date, frame, picture)?;
             self.pending.frames.push(frame);
         }
-        if self.count > 0 {
-            if let Some(full) = self.block.take_if(|b| b.start != block_start(day)) {
-                // Блок, который уже лежит в файле целиком, второй раз не пишем.
-                if full.first + full.days - 1 > self.date.days() {
-                    self.pending.blocks.push(full);
-                }
+        assert_eq!(day, self.block.end + 1, "дни идут подряд");
+        if self.block.start != block_start(day) {
+            let next = self.block.next();
+            let full = std::mem::replace(&mut self.block, next);
+            // Блок, который уже лежит в файле целиком, второй раз не пишем.
+            if full.end > self.date.days() {
+                self.pending.blocks.push(full);
             }
-            let count = self.count;
-            self.block
-                .get_or_insert_with(|| OpenBlock::new(day, count))
-                .push(&record.row);
         }
+        let first = self.block.grow(record.added.len());
+        let added = record.added.iter().copied().zip(first..);
+        self.pending.series.extend(added);
+        self.block.push(&record.row);
         self.pending.events.extend(record.events.iter().cloned());
         self.pending.closed.extend(record.closed.iter().cloned());
         self.pending
@@ -296,7 +295,8 @@ impl SaveFile {
             });
         }
         upgrade(&tx)?;
-        for block in self.pending.blocks.iter().chain(&self.block) {
+        write_series(&tx, self.pending.series.iter().copied())?;
+        for block in self.pending.blocks.iter().chain([&self.block]) {
             write_block(&tx, block)?;
         }
         {
@@ -327,10 +327,13 @@ impl SaveFile {
             tx.execute("DELETE FROM snapshot WHERE day = ?1", [previous])?;
         }
         write_snapshot(&tx, snapshot)?;
-        tx.execute(
-            "UPDATE meta SET value = ?1 WHERE key = 'date'",
-            [snapshot.date.days()],
-        )?;
+        let count = self.block.len() as i64;
+        for (key, value) in [("date", snapshot.date.days().into()), ("series", count)] {
+            tx.execute(
+                "UPDATE meta SET value = ?2 WHERE key = ?1",
+                params![key, value],
+            )?;
+        }
         tx.commit()?;
         self.date = snapshot.date;
         self.pending = Pending::default();
@@ -674,42 +677,47 @@ fn write_hashes(
     Ok(())
 }
 
+fn write_series(
+    tx: &Transaction<'_>,
+    series: impl Iterator<Item = (SeriesKey, usize)>,
+) -> Result<(), StoreError> {
+    let mut insert = tx.prepare("INSERT INTO series VALUES (?1, ?2)")?;
+    for (key, id) in series {
+        insert.execute(params![encode(&key), id as i64])?;
+    }
+    Ok(())
+}
+
 fn write_block(tx: &Transaction<'_>, block: &OpenBlock) -> Result<(), StoreError> {
     let mut insert =
         tx.prepare_cached("INSERT OR REPLACE INTO series_block VALUES (?1, ?2, ?3, ?4, ?5)")?;
-    for (group, data) in block.packed()?.into_iter().enumerate() {
-        insert.execute(params![
-            group as i64,
-            block.start,
-            block.first,
-            block.days,
-            data
-        ])?;
+    for (number, group) in block.packed()?.into_iter().enumerate() {
+        let PackedGroup { first, days, data } = group;
+        insert.execute(params![number as i64, block.start, first, days, data])?;
     }
     Ok(())
 }
 
 /// Читает блок, в котором остановилась запись, чтобы продолжить его.
-fn read_open_block(
-    db: &Connection,
-    date: SimDate,
-    count: usize,
-) -> Result<Option<OpenBlock>, StoreError> {
-    if count == 0 {
-        return Ok(None);
+fn read_open_block(db: &Connection, date: SimDate, count: usize) -> Result<OpenBlock, StoreError> {
+    let mut query = db
+        .prepare("SELECT grp, first, days, data FROM series_block WHERE start = ?1 ORDER BY grp")?;
+    let mut rows = query.query([block_start(date.days())])?;
+    let mut groups = Vec::new();
+    let mut in_order = true;
+    while let Some(row) = rows.next()? {
+        in_order &= row.get::<_, i64>(0)? == groups.len() as i64;
+        groups.push(PackedGroup {
+            first: row.get(1)?,
+            days: row.get(2)?,
+            data: row.get(3)?,
+        });
     }
-    let start = block_start(date.days());
-    let mut query =
-        db.prepare("SELECT first, days, data FROM series_block WHERE start = ?1 ORDER BY grp")?;
-    let rows: Vec<(i32, i32, Vec<u8>)> = query
-        .query_map([start], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
-        .collect::<Result<_, _>>()?;
-    let damaged = || StoreError::Corrupt("последний блок рядов неполон".to_owned());
-    let (first, days) = rows.first().map(|row| (row.0, row.1)).ok_or_else(damaged)?;
-    let consistent = rows.iter().all(|row| (row.0, row.1) == (first, days));
-    if rows.len() != count.div_ceil(GROUP) || !consistent || first + days - 1 != date.days() {
-        return Err(damaged());
+    let block = OpenBlock::resume(date.days(), &groups)?;
+    if in_order && block.len() == count {
+        Ok(block)
+    } else {
+        let text = "последний блок рядов неполон";
+        Err(StoreError::Corrupt(text.to_owned()))
     }
-    let groups: Vec<Vec<u8>> = rows.into_iter().map(|row| row.2).collect();
-    OpenBlock::resume(start, first, days, &groups).map(Some)
 }

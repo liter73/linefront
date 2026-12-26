@@ -44,7 +44,10 @@ fn migrations() -> Migrations {
     SECTIONS
         .into_iter()
         .fold(Migrations::default(), |all, name| all.with(name, &[]))
-        .with(Scenario::SECTION, &[Scenario::upgrade_from_1])
+        .with(
+            Scenario::SECTION,
+            &[Scenario::upgrade_from_1, Scenario::upgrade_from_2],
+        )
 }
 
 /// Читает папку сценария: главный файл, таблицы, фигуры карты и рельеф.

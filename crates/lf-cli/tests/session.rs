@@ -139,6 +139,7 @@ fn explained(session: &Session, account: u32, from: &str, to: &str) -> lf_analyt
     let found = explain(
         &session.file,
         &session.scenario,
+        None,
         goods(account),
         day(from),
         day(to),
@@ -162,6 +163,7 @@ fn first_branch(mut causes: &[CauseNode]) -> Vec<&'static str> {
                 _ => "другое",
             },
             Node::Speed(_) => "давление",
+            Node::Factor(_) => "условие",
             Node::Input(_) => "игрок",
             Node::Initial => "сценарий",
             Node::Repeated => "повтор",
@@ -259,6 +261,7 @@ fn quiet_period_and_missing_period_are_told_apart() {
     let found = explain(
         &session.file,
         &session.scenario,
+        None,
         goods(1),
         session.scenario.start,
         to,
@@ -268,6 +271,7 @@ fn quiet_period_and_missing_period_are_told_apart() {
     let later = explain(
         &session.file,
         &session.scenario,
+        None,
         goods(1),
         day("2001-01-01"),
         day("2001-02-01"),
@@ -422,4 +426,22 @@ fn a_stage_1_file_opens_and_goes_on() {
     let mut fresh = Session::create(&fresh_path, &sample(), 7, false).unwrap();
     fresh.advance(130).unwrap();
     assert_eq!(session.sim.hashes(), fresh.sim.hashes());
+}
+
+/// Файл создан программой этапа 2 командами `new --seed 7` и `run --days 20` на карте «Два берега».
+#[test]
+fn a_stage_2_file_opens_and_goes_on() {
+    let (_folder, path) = temp();
+    let old = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/stage-2.linefront");
+    std::fs::copy(old, &path).unwrap();
+    let mut session = Session::open(&path).unwrap();
+    let start = session.file.start().unwrap();
+    assert_eq!(session.sim.date(), start.add_days(20));
+    assert!(session.sim.space().is_some());
+    assert!(session.scenario.forces.is_none());
+    session.advance(30).unwrap();
+    let session = Session::open(&path).unwrap();
+    session.check().unwrap();
+    let report = session.replay().unwrap();
+    assert_eq!((report.days, report.mismatch), (50, None));
 }

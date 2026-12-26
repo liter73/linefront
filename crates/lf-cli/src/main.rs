@@ -1,17 +1,17 @@
 use clap::error::{ContextKind, ErrorKind};
 use clap::{ArgAction, Parser, Subcommand};
+use lf_analytics::forces::ForcesError;
 use lf_analytics::front::FrontError;
-use lf_analytics::{ExplainError, front};
+use lf_analytics::{ExplainError, explain, explain_unit, forces, front};
 use lf_cli::render::{self, LIST};
-use lf_core::book::{AccountKind, Asset, BookKind};
+use lf_core::book::{Asset, BookKind};
 use lf_core::date::SimDate;
-use lf_core::history::{Hash, combined_hash};
-use lf_core::id::Id;
+use lf_core::id::{FormationId, Id, StateId};
 use lf_core::journal::{EpisodeKind, FlowRef, HoldingRef};
-use lf_core::num::{Amount, Money, People, Qty, format_scaled};
+use lf_core::num::{Amount, Money, People, Qty};
 use lf_session::{Session, SessionError, read_scenario_folder};
-use lf_sim::scenario::{BookSetup, Confidence, Scenario, closest};
-use lf_sim::{InputAction, Space};
+use lf_sim::scenario::{BookSetup, Scenario, closest};
+use lf_sim::{Forces, InputAction, Space};
 use std::io::IsTerminal;
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -24,6 +24,8 @@ enum CliError {
     Explain(#[from] ExplainError),
     #[error("{0}")]
     Front(#[from] FrontError),
+    #[error("{0}")]
+    Forces(#[from] ForcesError),
     #[error("не удалось записать «{path}»: {source}")]
     Write {
         path: String,
@@ -39,7 +41,7 @@ const TEMPLATE: &str = "{about}\n\nИспользование: {usage}\n\n{all-a
 #[command(
     name = "linefront",
     version,
-    about = "Автономный военно-экономический симулятор. Этап 2: карта и линия фронта",
+    about = "Автономный военно-экономический симулятор: карта, линия фронта и войска",
     help_template = TEMPLATE,
     subcommand_help_heading = "Команды",
     subcommand_value_name = "КОМАНДА",
@@ -95,13 +97,13 @@ enum Command {
         #[arg(value_name = "ФАЙЛ")]
         file: PathBuf,
     },
-    /// Объяснить, почему изменился остаток на счёте
+    /// Объяснить, почему изменился остаток на счёте или готовность подразделения
     #[command(help_template = TEMPLATE, next_help_heading = "Параметры")]
     Explain {
         /// Файл мира
         #[arg(value_name = "ФАЙЛ")]
         file: PathBuf,
-        /// Что объяснить: книга:счёт/актив, например goods:city.b/fuel
+        /// Что объяснить: книга:счёт/актив, например goods:city.b/fuel, или unit:подразделение
         #[arg(long, value_name = "ПРЕДМЕТ")]
         subject: String,
         /// Первый день периода, по умолчанию первый день мира
@@ -126,6 +128,22 @@ enum Command {
         /// Записать линию и края спорной зоны в файл GeoJSON
         #[arg(long, value_name = "ФАЙЛ")]
         geojson: Option<PathBuf>,
+    },
+    /// Показать войска на любую прошедшую дату: кто кому подчинён и насколько готов
+    #[command(help_template = TEMPLATE, next_help_heading = "Параметры")]
+    Forces {
+        /// Файл мира
+        #[arg(value_name = "ФАЙЛ")]
+        file: PathBuf,
+        /// День, по умолчанию текущий
+        #[arg(long, value_name = "ГГГГ-ММ-ДД", value_parser = SimDate::parse)]
+        date: Option<SimDate>,
+        /// Показать войска только этой страны
+        #[arg(long, value_name = "КЛЮЧ", conflicts_with = "unit")]
+        state: Option<String>,
+        /// Показать одно подразделение подробно
+        #[arg(long, value_name = "КЛЮЧ")]
+        unit: Option<String>,
     },
     /// Изменить норму потока с будущей даты. Временная замена решений институтов
     #[command(help_template = TEMPLATE, next_help_heading = "Параметры")]
@@ -195,7 +213,14 @@ fn argument_error(error: &clap::Error) -> String {
         ErrorKind::InvalidValue | ErrorKind::ValueValidation => {
             format!("значение «{value}» не подходит для {argument}")
         }
-        ErrorKind::ArgumentConflict => format!("параметр {argument} указан дважды"),
+        ErrorKind::ArgumentConflict => {
+            let other = context(ContextKind::PriorArg);
+            if other == argument || other.is_empty() {
+                format!("параметр {argument} указан дважды")
+            } else {
+                format!("{argument} и {other} нельзя указать вместе")
+            }
+        }
         _ => return error.to_string(),
     };
     format!("Ошибка: {text}\nСправка: linefront --help")
@@ -249,7 +274,7 @@ fn execute(command: Command) -> Result<(), CliError> {
                 println!("Счетов с нехваткой: {count}. Подробнее: linefront inspect");
             }
         }
-        Command::Inspect { file } => inspect(&Session::open(&file)?),
+        Command::Inspect { file } => print!("{}", render::overview_text(&Session::open(&file)?)?),
         Command::Explain {
             file,
             subject,
@@ -257,11 +282,23 @@ fn execute(command: Command) -> Result<(), CliError> {
             to,
         } => {
             let session = Session::open(&file)?;
-            let holding = parse_holding(&session.scenario, &subject)?;
-            let from = from.unwrap_or(session.scenario.start);
-            let to = to.unwrap_or(session.file.date());
-            let found = lf_analytics::explain(&session.file, &session.scenario, holding, from, to)?;
-            let text = render::explanation(&session.scenario, session.sim.inputs(), &found);
+            let Session {
+                file,
+                scenario,
+                sim,
+            } = &session;
+            let from = from.unwrap_or(scenario.start);
+            let to = to.unwrap_or(file.date());
+            let text = if let Some(key) = subject.strip_prefix("unit:") {
+                let forces = sim.forces().ok_or(ForcesError::NoForces)?;
+                let unit = parse_unit(forces, key)?;
+                let found = explain_unit(file, forces, unit, from, to)?;
+                render::ability_text(scenario, forces, sim.inputs(), &found)
+            } else {
+                let holding = parse_holding(scenario, &subject)?;
+                let found = explain(file, scenario, sim.forces(), holding, from, to)?;
+                render::explanation(scenario, sim.inputs(), &found)
+            };
             print!("{text}");
         }
         Command::Front {
@@ -287,6 +324,31 @@ fn execute(command: Command) -> Result<(), CliError> {
                 })?;
                 println!("\nЛиния записана: {}", path.display());
             }
+        }
+        Command::Forces {
+            file,
+            date,
+            state,
+            unit,
+        } => {
+            let session = Session::open(&file)?;
+            let Session { file, scenario, .. } = &session;
+            let forces = session.sim.forces().ok_or(ForcesError::NoForces)?;
+            let date = date.unwrap_or(file.date());
+            let text = if let Some(key) = unit {
+                let view = forces::unit(file, forces, parse_unit(forces, &key)?, date)?;
+                render::unit_text(scenario, forces, &view)
+            } else {
+                let states = scenario.world.iter().flat_map(|world| world.states.iter());
+                let states = states.map(|(_, state)| &state.key);
+                let only = state
+                    .map(|key| find("ключ страны", &key, states))
+                    .transpose()?;
+                let rows = forces::tree(file, forces, date)?;
+                let only = only.map(StateId::from_index);
+                render::forces_text(scenario, forces, &rows, date, only)
+            };
+            print!("{text}");
         }
         Command::Input {
             file,
@@ -367,6 +429,12 @@ fn find<'a>(
     usage(format!("неизвестный {what} «{key}», {hint}"))
 }
 
+fn parse_unit(forces: &Forces, key: &str) -> Result<FormationId, CliError> {
+    let formations = forces.organization().formations();
+    let keys = formations.iter().map(|(_, unit)| &unit.key);
+    find("ключ подразделения", key, keys).map(FormationId::from_index)
+}
+
 fn parse_holding(scenario: &Scenario, text: &str) -> Result<HoldingRef, CliError> {
     fn read<A: Asset>(setup: &BookSetup<A>, text: &str) -> Result<HoldingRef, CliError> {
         let Some((account, asset)) = text.rsplit_once('/') else {
@@ -413,129 +481,4 @@ fn parse_amount(book: BookKind, text: &str) -> Result<i64, CliError> {
         BookKind::People => People::parse(text).map(Amount::raw),
     };
     raw.map_err(|error| CliError::Usage(format!("норма: {error}")))
-}
-
-fn hex(hash: &Hash) -> String {
-    hash.iter().map(|byte| format!("{byte:02x}")).collect()
-}
-
-fn inspect(session: &Session) {
-    let Session { scenario, sim, .. } = session;
-    println!("{} ({}), seed {}", scenario.name, scenario.key, sim.seed());
-    println!(
-        "Дата мира: {}, прошло дней: {}",
-        sim.date(),
-        sim.date().days() - scenario.start.days()
-    );
-    println!("Хеш мира: {}", hex(&combined_hash(&sim.hashes())));
-
-    println!("\nИсточники данных:");
-    let rows = |level| -> u32 {
-        let same = scenario.provenance.iter().filter(|p| p.confidence == level);
-        same.map(|p| p.rows).sum()
-    };
-    println!(
-        "  строк подтверждено: {}, оценено: {}, предположено: {}",
-        rows(Confidence::Confirmed),
-        rows(Confidence::Estimated),
-        rows(Confidence::Assumption)
-    );
-
-    for (title, kind) in [
-        ("Остатки", AccountKind::Internal),
-        ("Внешние счета, итог обмена с миром", AccountKind::Boundary),
-    ] {
-        let mut lines = Vec::new();
-        balances(&scenario.goods, session, kind, &mut lines);
-        balances(&scenario.money, session, kind, &mut lines);
-        balances(&scenario.people, session, kind, &mut lines);
-        println!("\n{title}:");
-        print_list(&lines);
-    }
-
-    let deficits: Vec<String> = sim
-        .open_episodes()
-        .filter(|episode| episode.kind == EpisodeKind::AccountDeficit)
-        .map(|episode| format!("• {}", render::episode_text(scenario, episode)))
-        .collect();
-    println!("\nНехватка сейчас:");
-    print_list(&deficits);
-
-    if !sim.inputs().is_empty() {
-        println!("\nДействия игрока:");
-        let inputs: Vec<String> = sim
-            .inputs()
-            .iter()
-            .map(|input| format!("• {}", render::input_text(scenario, input)))
-            .collect();
-        print_list(&inputs);
-    }
-    match &scenario.world {
-        Some(world) => println!(
-            "\nКарта: {} × {} км, стран: {}, объектов: {}. Где проходит линия фронта, покажет \
-             команда front.\nВойск и предприятий ещё нет, они появятся на следующих этапах.",
-            world.theatre.width(),
-            world.theatre.height(),
-            world.states.len(),
-            world.sites.len()
-        ),
-        None => println!(
-            "\nВ этом мире только счета и потоки, карты в нём нет. Войск и предприятий ещё нет, \
-             они появятся на следующих этапах."
-        ),
-    }
-}
-
-fn balances<A: Asset>(
-    setup: &BookSetup<A>,
-    session: &Session,
-    kind: AccountKind,
-    lines: &mut Vec<String>,
-) {
-    let mut held: Vec<(A::Account, A)> = setup
-        .opening
-        .iter()
-        .map(|(account, asset, _)| (*account, *asset))
-        .chain(setup.flows.iter().map(|(_, f)| (f.from, f.asset)))
-        .chain(
-            setup
-                .flows
-                .iter()
-                .filter_map(|(_, f)| f.to.map(|to| (to, f.asset))),
-        )
-        .collect();
-    held.retain(|(account, _)| setup.accounts[*account].kind == kind);
-    held.sort_unstable();
-    held.dedup();
-    for (account, asset) in held {
-        let info = &setup.assets[asset];
-        let raw = session
-            .sim
-            .balance(A::BOOK, account.index() as u32, asset.index() as u32);
-        // Внешний счёт отдаёт миру своё, поэтому минус на нём означает поступление в мир.
-        let (note, shown) = match (kind, raw) {
-            (AccountKind::Internal, _) => ("", i128::from(raw)),
-            (AccountKind::Boundary, ..=0) => ("поступило в мир ", -i128::from(raw)),
-            (AccountKind::Boundary, _) => ("ушло из мира ", i128::from(raw)),
-        };
-        lines.push(format!(
-            "{}, {}: {note}{} {}",
-            setup.accounts[account].name,
-            info.name,
-            format_scaled(shown, A::Amount::DECIMALS),
-            info.unit
-        ));
-    }
-}
-
-fn print_list(lines: &[String]) {
-    if lines.is_empty() {
-        println!("  нет");
-    }
-    for line in lines.iter().take(LIST) {
-        println!("  {line}");
-    }
-    if lines.len() > LIST {
-        println!("  … и ещё {}", lines.len() - LIST);
-    }
 }

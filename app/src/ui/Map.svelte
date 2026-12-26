@@ -27,8 +27,6 @@
 
   /** Сколько раз карта подготовлена к рисованию: после сбоя видеокарты она готовится заново. */
   let prepared = $state(0);
-  /** Карта ещё рисуется или движется. */
-  let busy = $state(true);
   let map: maplibre.Map;
   let ground: Ground;
   /** Кто держит объекты на уже нарисованной карте. */
@@ -67,9 +65,9 @@
         world.problem =
           "Карту нарисовать не удалось: видеокарта или её драйвер не поддерживает WebGL 2. " +
           "Обновите драйвер видеокарты. Площади, события и лента дат работают и без карты.";
-        busy = false;
         return;
       }
+      world.drawing = true;
       map.touchZoomRotate.disableRotation();
       map.keyboard.disableRotation();
       for (const [name, image] of icons()) map.addImage(name, image, { sdf: true });
@@ -78,8 +76,8 @@
         shown = [];
         prepared += 1;
       });
-      map.on("render", () => (busy = true));
-      map.on("idle", () => (busy = false));
+      for (const start of ["render", "movestart"] as const) map.on(start, () => (world.drawing = true));
+      map.on("idle", () => (world.drawing = false));
       map.on("click", (event) => (world.site = siteAt(event)));
       map.on("mousemove", (event) => {
         map.getCanvas().style.cursor = siteAt(event) === null ? "" : "pointer";
@@ -104,9 +102,16 @@
     return null;
   }
 
+  /** Карте показали новое. Первый кадр будет позже, но занята она уже сейчас. */
+  function redraw() {
+    world.drawing = true;
+    map.triggerRepaint();
+  }
+
   $effect(() => {
     if (!prepared) return;
     const { day, base } = world;
+    redraw();
     ground.show(day.field, base.field);
     const source = (name: string) => map.getSource(name) as GeoJSONSource;
     source("front").setData(pieces(day.line));
@@ -120,6 +125,7 @@
       if (shown[id] !== control) map.setFeatureState({ source: "sites", id }, { control });
     });
     shown = world.day.control;
+    redraw();
   });
 
   $effect(() => {
@@ -129,6 +135,7 @@
       for (const part of parts) map.setLayoutProperty(part, "visibility", visibility);
     }
     ground.switch({ relief: view.layers.relief, contested: view.layers.contested });
+    redraw();
   });
 
   $effect(() => {
@@ -136,10 +143,11 @@
     const filter = ["==", ["id"], world.site ?? -1] as unknown as maplibre.FilterSpecification;
     map.setFilter("picked", filter);
     map.setFilter("picked-dot", filter);
+    redraw();
   });
 </script>
 
-<div class="map" aria-busy={busy} {@attach create}></div>
+<div class="map" aria-busy={world.drawing} {@attach create}></div>
 
 <style>
   .map {

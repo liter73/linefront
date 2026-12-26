@@ -4,6 +4,7 @@
 //! Крейт не знает ни об одной предметной системе и не обращается к файлам и часам.
 
 pub mod book;
+pub mod condition;
 pub mod date;
 pub mod geo;
 pub mod history;

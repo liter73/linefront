@@ -78,6 +78,7 @@ fn scenario(depots: u32) -> Scenario {
         money: BookSetup::default(),
         people: BookSetup::default(),
         world: None,
+        forces: None,
     }
 }
 

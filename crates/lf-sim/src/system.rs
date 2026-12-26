@@ -77,6 +77,9 @@ pub(crate) struct System<A: Asset> {
     index: Index<A>,
     done: Vec<i64>,
     planned: Vec<i64>,
+    /// Сколько могут сегодня принять счета, которые держат запас по норме. Больше этого входящие
+    /// потоки не везут, и это не нехватка.
+    pub ceilings: BTreeMap<(A::Account, A), i64>,
 }
 
 pub(crate) struct DayCtx<'a> {
@@ -190,7 +193,19 @@ impl<A: Asset> System<A> {
             index,
             done: vec![0; count],
             planned: vec![0; count],
+            ceilings: BTreeMap::new(),
         }
+    }
+
+    pub fn has_inflow(&self, holding: (A::Account, A)) -> bool {
+        self.index.inflows.contains_key(&holding)
+    }
+
+    /// Сколько потоки принесли на счёт за последний день.
+    pub fn received(&self, account: A::Account, asset: A) -> i64 {
+        let ids = self.index.inflows.get(&(account, asset));
+        let ids = ids.into_iter().flatten();
+        ids.map(|id| self.done[id.index()]).sum()
     }
 
     /// Двоичный вид состояния. Одинаковые состояния дают одинаковые байты.
@@ -332,11 +347,16 @@ impl<A: Asset> System<A> {
             EventKind::FlowChanged { from, to } => to > from,
             _ => false,
         };
-        let baseline = self.defs[id].amount.raw();
+        let def = &self.defs[id];
+        let baseline = def.amount.raw();
+        // Запас по норме ещё предстоит восстановить: до тех пор остановка остаётся причиной.
+        let refills = def
+            .to
+            .is_some_and(|to| self.ceilings.contains_key(&(to, def.asset)));
         let state = &mut self.flows[id.index()];
         if grew {
             state.boosted = Some((event, size));
-            if state.amount >= baseline {
+            if state.amount >= baseline && !refills {
                 state.restricted = None;
             }
         } else {
@@ -397,6 +417,35 @@ impl<A: Asset> System<A> {
         Ok(())
     }
 
+    /// Уменьшает планы потоков туда, где запас уже почти полон.
+    fn cap(&mut self, phase: Phase) -> Result<(), BookError> {
+        for (holding, ceiling) in &self.ceilings {
+            let ids = self.index.inflows.get(holding).into_iter().flatten();
+            let ids: Vec<FlowId> = ids
+                .copied()
+                .filter(|id| phase_of(self.defs[*id].kind) == phase)
+                .collect();
+            let planned: Vec<i64> = ids.iter().map(|id| self.planned[id.index()]).collect();
+            let total: i128 = planned.iter().copied().map(i128::from).sum();
+            if total <= i128::from(*ceiling) {
+                continue;
+            }
+            let shares = allocate(*ceiling, &planned).map_err(|source| BookError::Number {
+                book: A::BOOK,
+                account: self.book.accounts()[holding.0].key.clone(),
+                source,
+            })?;
+            for (id, share) in ids.into_iter().zip(shares) {
+                self.planned[id.index()] = share;
+                let state = &mut self.flows[id.index()];
+                if state.amount >= self.defs[id].amount.raw() {
+                    state.restricted = None;
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Исполняет потоки одной фазы.
     ///
     /// Доступное количество считается по остаткам на начало фазы, поэтому полученное в этой же
@@ -406,6 +455,7 @@ impl<A: Asset> System<A> {
             return Ok(());
         };
         self.plan(phase, ctx)?;
+        self.cap(phase)?;
         let groups = || routes.chunk_by(|a, b| (a.from, a.asset) == (b.from, b.asset));
         for group in groups() {
             self.grant(group)?;
@@ -519,7 +569,7 @@ impl<A: Asset> System<A> {
         }
     }
 
-    /// Почему на счёте не хватает актива: смотрим на входящие и исходящие потоки.
+    /// Почему на счёте не хватает актива.
     fn deficit_causes(
         &self,
         account: A::Account,
@@ -527,6 +577,19 @@ impl<A: Asset> System<A> {
         missing: i64,
         journal: &Journal,
     ) -> Vec<CauseLink> {
+        let mut causes = self.flow_causes(account, asset, journal);
+        if causes.is_empty() {
+            causes.push(CauseLink {
+                source: CauseRef::Initial,
+                role: CauseRole::Limit,
+                weight: missing,
+            });
+        }
+        causes
+    }
+
+    /// Какие входящие и исходящие потоки счёта могли вызвать нехватку.
+    pub fn flow_causes(&self, account: A::Account, asset: A, journal: &Journal) -> Vec<CauseLink> {
         let mut causes = Vec::new();
         let ids = |map: &BTreeMap<(A::Account, A), Vec<FlowId>>| {
             map.get(&(account, asset)).cloned().unwrap_or_default()
@@ -558,17 +621,11 @@ impl<A: Asset> System<A> {
                 });
             }
         }
-        if causes.is_empty() {
-            causes.push(CauseLink {
-                source: CauseRef::Initial,
-                role: CauseRole::Limit,
-                weight: missing,
-            });
-        }
         causes
     }
 
-    /// Конец дня: дефицит счёта закрыт, когда ни один его исходящий поток не страдает.
+    /// Конец дня: дефицит счёта закрыт, когда ни один его исходящий поток не страдает. Дефицит
+    /// счёта без исходящих потоков открыл другой модуль, он его и закроет.
     pub fn close_day(&self, date: SimDate, journal: &mut Journal) {
         let healed: Vec<Subject> = journal
             .open_episodes()
@@ -584,12 +641,12 @@ impl<A: Asset> System<A> {
                     A::Account::from_index(holding.account as usize),
                     A::from_index(holding.asset as usize),
                 );
-                let ids = self.index.outflows.get(&key).map_or(&[][..], Vec::as_slice);
-                !ids.iter().any(|id| {
-                    journal
-                        .open_episode(EpisodeKind::FlowShortfall, Self::subject(*id))
-                        .is_some()
-                })
+                let suffers = |id: &FlowId| {
+                    let kind = EpisodeKind::FlowShortfall;
+                    journal.open_episode(kind, Self::subject(*id)).is_some()
+                };
+                let outflows = self.index.outflows.get(&key);
+                outflows.is_some_and(|ids| !ids.iter().any(suffers))
             })
             .map(|(_, subject)| subject)
             .collect();

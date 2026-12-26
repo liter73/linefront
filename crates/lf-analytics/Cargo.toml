@@ -7,6 +7,7 @@ publish.workspace = true
 
 [dependencies]
 lf-core.workspace = true
+lf-military.workspace = true
 lf-sim.workspace = true
 lf-spatial.workspace = true
 lf-store.workspace = true
