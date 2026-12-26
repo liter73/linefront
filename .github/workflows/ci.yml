@@ -93,6 +93,15 @@ jobs:
       # Программа собирается последней, поэтому скачать можно ровно то, что проверено.
       - name: Программа
         run: npm run tauri build -- --no-bundle -- --locked
+      # Проверка подключается к окну через порт. Обычно его включает переменная среды, но здесь всё
+      # запущено от администратора, а таким программам WebView2 верит только через политику:
+      # https://github.com/MicrosoftEdge/WebView2Feedback/issues/5640
+      - name: Порт для проверки окна
+        shell: pwsh
+        run: |
+          $key = 'HKLM:\SOFTWARE\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments'
+          New-Item $key -Force | Out-Null
+          Set-ItemProperty $key 'linefront-app.exe' '--remote-debugging-port=9333'
       - name: Собранная программа в своём окне
         run: npm run test:program
       - run: cp ../target/release/linefront-app.exe Linefront.exe

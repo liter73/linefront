@@ -15,7 +15,7 @@ const PROGRAM =
 const NAME = "Украина, 24 февраля 2022 года";
 const WINDOW = "http://127.0.0.1:9333";
 
-/** Запускает программу и подключается к её окну. */
+/** Запускает программу и подключается к её окну. От администратора порт включает политика, см. ci.yml. */
 async function start(): Promise<{ program: ChildProcess; page: Page }> {
   const flag = { WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${new URL(WINDOW).port}` };
   const program = spawn(PROGRAM, { env: { ...process.env, ...flag }, stdio: "inherit" });
