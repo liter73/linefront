@@ -62,15 +62,19 @@
   }
 
   div {
-    padding: 20px 26px 26px;
+    padding: 0 26px 26px;
     user-select: text;
   }
 
+  /* Лицензии длинные, а закрыть окно хочется из любого их места. */
   header {
+    position: sticky;
+    top: 0;
     display: flex;
     align-items: center;
     justify-content: space-between;
-    margin-bottom: 14px;
+    padding: 18px 0 12px;
+    background: var(--paper);
   }
 
   h1 {

@@ -27,7 +27,7 @@
 
 <section class="date">
   <h1>{longDate(day.date)}</h1>
-  <p>{weekday(day.date)}, {day.date === world.first ? "исходный день" : `${day.date - world.first}-й день мира`}</p>
+  <p>{weekday(day.date)}, {day.date === world.first ? "исходный день" : `${number(day.date - world.first)}-й день мира`}</p>
   <div class="steps">
     <button
       onclick={() => world.show(day.date - 1)}
